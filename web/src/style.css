@@ -1,0 +1,162 @@
+:root {
+  font:
+    16px/1.55 "DM Sans",
+    "PingFang SC",
+    sans-serif;
+  color: #21392e;
+  background: #f6f6f0;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 1040px;
+  margin: auto;
+  padding: 0 5vw 5rem;
+}
+header,
+.line,
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  flex-wrap: wrap;
+}
+header {
+  padding: 1.15rem 0;
+  border-bottom: 1px solid #bdc9bb;
+}
+header b {
+  font:
+    700 1.55rem Georgia,
+    serif;
+}
+fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+h1 {
+  font-size: clamp(2.3rem, 5vw, 4rem);
+  letter-spacing: -0.05em;
+  margin: 0.65em 0 0.3em;
+}
+h2 {
+  font-size: 1.3rem;
+}
+h3 {
+  margin: 0.8rem 0;
+}
+small,
+code,
+summary,
+article span {
+  color: #526458;
+}
+code {
+  letter-spacing: 0.04em;
+}
+section {
+  margin-bottom: 2rem;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 14px;
+}
+article,
+.login {
+  background: #fffef8;
+  border: 1px solid #cad1c6;
+  border-radius: 14px;
+  padding: 1.35rem;
+}
+.status {
+  font-size: 0.82rem;
+  border-radius: 1rem;
+  padding: 0.15rem 0.65rem;
+  background: #e6eee3;
+}
+.pending {
+  background: #f7ebce;
+  color: #765215;
+}
+button,
+input,
+select {
+  font: inherit;
+  border-radius: 7px;
+  border: 1px solid #a5b6a6;
+  padding: 0.4em 0.75em;
+  color: inherit;
+  background: #fff;
+}
+button,
+summary {
+  cursor: pointer;
+}
+button:hover {
+  background: #eaf1e8;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.primary {
+  background: #245840;
+  color: white;
+}
+.primary:hover {
+  background: #194c33;
+}
+.controls {
+  justify-content: flex-start;
+}
+.controls input {
+  max-width: 8em;
+}
+input[type="number"] {
+  width: 4.4em;
+}
+.login {
+  max-width: 430px;
+  margin: 9vh auto;
+}
+.login h1 {
+  font-size: 2.2rem;
+}
+.login label {
+  display: grid;
+  margin: 0.8rem 0;
+}
+.login form button {
+  width: 100%;
+}
+details,
+.ops {
+  margin: 0.85rem 0;
+  border-top: 1px solid #e1e6dc;
+  padding-top: 0.7rem;
+}
+.ops .controls {
+  margin-bottom: 0.65rem;
+}
+aside {
+  position: fixed;
+  bottom: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #24392d;
+  color: white;
+  padding: 0.6rem 1rem;
+  border-radius: 10px;
+}
+aside button {
+  margin-left: 1rem;
+  color: #234;
+}
