@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,6 +11,15 @@ import (
 // TestExampleSetF01ToF25AndBoundaries verifies the complete CSC3170 Example Set
 // (pages 6-7: F01-F25 standard workflow and F-E1-F-E4 boundary cases) from db/seeds/example.sql.
 func TestExampleSetF01ToF25AndBoundaries(t *testing.T) {
+	t.Run("F01-F25", testExampleWorkflow)
+	t.Run("F-E1", testExampleZeroQuantity)
+	t.Run("F-E2", testExampleEditDispatched)
+	t.Run("F-E3", testExampleEarlyReceipt)
+	t.Run("F-E4", testExampleUnknownCourier)
+}
+
+func newExampleServer(t *testing.T) (*sql.DB, *httptest.Server) {
+	t.Helper()
 	db := openTestDB(t)
 	resetWithSQLFiles(t, db,
 		filepath.Join("..", "db", "01_schema.sql"),
@@ -18,8 +28,12 @@ func TestExampleSetF01ToF25AndBoundaries(t *testing.T) {
 
 	a := &app{db: db}
 	srv := httptest.NewServer(a.routes())
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return db, srv
+}
 
+func testExampleWorkflow(t *testing.T) {
+	_, srv := newExampleServer(t)
 	student := newTestClient(t)
 	admin := newTestClient(t)
 
@@ -40,13 +54,6 @@ func TestExampleSetF01ToF25AndBoundaries(t *testing.T) {
 		"display_name": "Xuesheng Zhen", "phone": "13800000001",
 	}, &prof); code != 200 || prof.Phone != "13800000001" {
 		t.Fatalf("F03 profile failed: code=%d user=%+v", code, prof)
-	}
-
-	// F-E1: Place zero-quantity order -> rejected (400), no order created.
-	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{
-		"items": []map[string]any{{"item": "M01", "qty": 0}},
-	}, nil); code != 400 {
-		t.Fatalf("F-E1 expected 400, got %d", code)
 	}
 
 	// F04: Order S01 M01 qty 2 -> O1 total CNY 24 (2400 cents), Awaiting dispatch.
@@ -89,11 +96,6 @@ func TestExampleSetF01ToF25AndBoundaries(t *testing.T) {
 	var myPending []testOrder
 	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders?status=pending", nil, &myPending); code != 200 || len(myPending) != 2 {
 		t.Fatalf("F07 expected 2 pending orders, got code=%d len=%d", code, len(myPending))
-	}
-
-	// F-E3: Confirm receipt before dispatch on O2 -> rejected (409).
-	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/"+o2ID+"/receive", map[string]any{}, nil); code != 409 {
-		t.Fatalf("F-E3 expected 409, got %d", code)
 	}
 
 	// F08 & F09: Admin login jia001 and update phone 13900000002.
@@ -140,11 +142,6 @@ func TestExampleSetF01ToF25AndBoundaries(t *testing.T) {
 		t.Fatalf("F16 expected 2 pending orders, got code=%d len=%d", code, len(adminPending))
 	}
 
-	// F-E4: Assign nonexistent courier D999 to O2 -> 404, courier remains nil.
-	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/"+o2ID+"/assign", map[string]string{"courier": "D999"}, nil); code != 404 {
-		t.Fatalf("F-E4 expected 404, got %d", code)
-	}
-
 	// F17 & F18: Assign D01 to O1 and dispatch O1 from K01 (3 portions).
 	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/"+o1ID+"/assign", map[string]string{"courier": "D01"}, nil); code != 200 {
 		t.Fatalf("F17 expected 200, got %d", code)
@@ -153,16 +150,6 @@ func TestExampleSetF01ToF25AndBoundaries(t *testing.T) {
 		"lines": map[string]map[string]int{"M01": {"K01": 3}},
 	}, nil); code != 200 {
 		t.Fatalf("F18 expected 200, got %d", code)
-	}
-
-	// F-E2: Edit dispatched O1 to qty 4 -> rejected (409), O1 remains qty 3 / CNY 36.
-	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/"+o1ID+"/edit", map[string]any{
-		"items": []map[string]any{{"item": "M01", "qty": 4}},
-	}, nil); code != 409 {
-		t.Fatalf("F-E2 expected 409, got %d", code)
-	}
-	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders/"+o1ID, nil, &o1); code != 200 || o1.TotalCents != 3600 || o1.Lines[0].Qty != 3 {
-		t.Fatalf("F-E2 mutated O1: %+v", o1)
 	}
 
 	// F19 & F20: Assign same courier D01 to O2 and dispatch O2 from K02 (1 portion).
@@ -197,4 +184,92 @@ func TestExampleSetF01ToF25AndBoundaries(t *testing.T) {
 	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/orders?status=pending", nil, &adminPending); code != 200 || len(adminPending) != 0 {
 		t.Fatalf("F25 expected 0 pending orders, got code=%d len=%d", code, len(adminPending))
 	}
+}
+
+// Every Part B case starts from its own seeded database and authenticated session.
+func newExampleBoundary(t *testing.T, username, password, givenOrderSQL string) (*sql.DB, *httptest.Server, *http.Client) {
+	t.Helper()
+	db, srv := newExampleServer(t)
+	if _, err := db.Exec(`INSERT INTO account (username, display_name, role, password_hash)
+		VALUES ('zhen001', 'Xuesheng Zhen', 'student', crypt('Zhen12345', gen_salt('bf')))`); err != nil {
+		t.Fatal(err)
+	}
+	if givenOrderSQL != "" {
+		if _, err := db.Exec(givenOrderSQL); err != nil {
+			t.Fatalf("prepare example order: %v", err)
+		}
+	}
+	client := newTestClient(t)
+	loginAs(t, client, srv.URL, username, password)
+	return db, srv, client
+}
+
+const pendingExampleOrder = `
+	INSERT INTO food_order (id, buyer, store_id) VALUES ('O2', 'zhen001', 'S02');
+	INSERT INTO order_line (order_id, item_id, qty, unit_cents) VALUES ('O2', 'M02', 1, 1500);`
+
+func assertStoredExampleOrder(t *testing.T, db *sql.DB, id, wantStatus string, wantCourier sql.NullString, wantItem string, wantQty, wantTotal int) {
+	t.Helper()
+	var status, item string
+	var courier sql.NullString
+	var qty, total, lineCount int
+	err := db.QueryRow(`
+		SELECT o.status, o.courier_id, l.item_id, l.qty, l.qty * l.unit_cents, count(*) OVER ()
+		FROM food_order o JOIN order_line l ON l.order_id = o.id WHERE o.id = $1`, id).
+		Scan(&status, &courier, &item, &qty, &total, &lineCount)
+	if err != nil {
+		t.Fatalf("read stored order %s: %v", id, err)
+	}
+	if status != wantStatus || lineCount != 1 || item != wantItem || qty != wantQty || total != wantTotal {
+		t.Errorf("order %s: got status=%s lines=%d item=%s qty=%d total=%d; want %s, 1, %s, %d, %d",
+			id, status, lineCount, item, qty, total, wantStatus, wantItem, wantQty, wantTotal)
+	}
+	if courier != wantCourier {
+		t.Errorf("order %s: stored courier %+v, want %+v", id, courier, wantCourier)
+	}
+}
+
+func testExampleZeroQuantity(t *testing.T) {
+	db, srv, student := newExampleBoundary(t, "zhen001", "Zhen12345", "")
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{
+		"items": []map[string]any{{"item": "M01", "qty": 0}},
+	}, nil); code != http.StatusBadRequest {
+		t.Fatalf("zero quantity: expected 400, got %d", code)
+	}
+	var headers, lines int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM food_order), (SELECT count(*) FROM order_line)`).Scan(&headers, &lines); err != nil {
+		t.Fatal(err)
+	}
+	if headers != 0 || lines != 0 {
+		t.Fatalf("rejected order left %d headers and %d lines", headers, lines)
+	}
+}
+
+func testExampleEditDispatched(t *testing.T) {
+	db, srv, student := newExampleBoundary(t, "zhen001", "Zhen12345", `
+		INSERT INTO food_order (id, buyer, store_id, status, courier_id) VALUES ('O1', 'zhen001', 'S01', 'delivery', 'D01');
+		INSERT INTO order_line (order_id, item_id, qty, unit_cents) VALUES ('O1', 'M01', 3, 1200);
+		INSERT INTO serving (line_id, batch_id, qty) SELECT id, 'K01', 3 FROM order_line WHERE order_id = 'O1';`)
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/O1/edit", map[string]any{
+		"items": []map[string]any{{"item": "M01", "qty": 4}},
+	}, nil); code != http.StatusConflict {
+		t.Fatalf("edit dispatched order: expected 409, got %d", code)
+	}
+	assertStoredExampleOrder(t, db, "O1", "delivery", sql.NullString{String: "D01", Valid: true}, "M01", 3, 3600)
+}
+
+func testExampleEarlyReceipt(t *testing.T) {
+	db, srv, student := newExampleBoundary(t, "zhen001", "Zhen12345", pendingExampleOrder)
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/O2/receive", map[string]any{}, nil); code != http.StatusConflict {
+		t.Fatalf("early receipt: expected 409, got %d", code)
+	}
+	assertStoredExampleOrder(t, db, "O2", "pending", sql.NullString{}, "M02", 1, 1500)
+}
+
+func testExampleUnknownCourier(t *testing.T) {
+	db, srv, admin := newExampleBoundary(t, "jia001", "Jia12345", pendingExampleOrder)
+	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/O2/assign", map[string]string{"courier": "D999"}, nil); code != http.StatusNotFound {
+		t.Fatalf("unknown courier: expected 404, got %d", code)
+	}
+	assertStoredExampleOrder(t, db, "O2", "pending", sql.NullString{}, "M02", 1, 1500)
 }

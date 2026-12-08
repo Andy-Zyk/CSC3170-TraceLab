@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -221,6 +222,21 @@ func loginAs(t *testing.T, client *http.Client, baseURL, username, password stri
 	}
 }
 
+func assertOrderStatuses(t *testing.T, step string, client *http.Client, url string, want map[string]string) {
+	t.Helper()
+	var orders []testOrder
+	if code := doJSON(t, client, http.MethodGet, url, nil, &orders); code != http.StatusOK {
+		t.Fatalf("%s: GET %s returned %d", step, url, code)
+	}
+	got := make(map[string]string, len(orders))
+	for _, order := range orders {
+		got[order.ID] = order.Status
+	}
+	if len(orders) != len(want) || !maps.Equal(got, want) {
+		t.Fatalf("%s: got %d rows with statuses %v, want %v", step, len(orders), got, want)
+	}
+}
+
 func TestOfficialTestSetAndTraceability(t *testing.T) {
 	db := openTestDB(t)
 	resetDemoDB(t, db)
@@ -264,11 +280,19 @@ func TestOfficialTestSetAndTraceability(t *testing.T) {
 	}
 	o1ID := created.ID
 
-	// F-U6 & F-A1..F-A6*
+	// F-U6 & F-U7: confirm O501, then re-read all orders as the student.
 	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/O501/receive", map[string]any{}, nil); code != 200 {
 		t.Fatalf("F-U6 expected 200, got %d", code)
 	}
+	assertOrderStatuses(t, "F-U7", student, srv.URL+"/api/orders", map[string]string{
+		"O501": "completed", "O502": "pending", o1ID: "pending",
+	})
+
+	// F-A1 & F-A2: sign in separately and filter pending orders before assignment.
 	loginAs(t, admin, srv.URL, "jia001", "Jia12345")
+	assertOrderStatuses(t, "F-A2", admin, srv.URL+"/api/orders?status=pending", map[string]string{
+		"O502": "pending", o1ID: "pending",
+	})
 	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/"+o1ID+"/assign", map[string]string{"courier": "D99"}, nil); code != 404 {
 		t.Fatalf("F-A3 expected 404, got %d", code)
 	}
