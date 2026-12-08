@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -27,6 +28,38 @@ type app struct {
 	logSQL   bool
 }
 
+var sqlTokenRe = regexp.MustCompile(
+	`('(?:''|[^'])*')` + // 1: SQL string literal
+		`|(\$\d+)` + // 2: bind parameter ($1, $2, ...)
+		`|\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|ON|AND|OR|NOT|IN|IS|NULL|AS|ORDER|GROUP|BY|ASC|DESC|INSERT|INTO|VALUES|UPDATE|SET|DELETE|RETURNING|FOR|EXISTS|DISTINCT|WITH|COALESCE|SUM|COUNT|CASE|WHEN|THEN|ELSE|END)\b` + // 3: SQL keywords
+		`|\b(row_to_json|json_agg|json_build_object|array_agg|string_agg|crypt|gen_salt)\b`, // 4: functions
+)
+
+func highlightSQL(query string) string {
+	if os.Getenv("NO_COLOR") != "" {
+		return query
+	}
+	const (
+		reset   = "\x1b[0m"
+		green   = "\x1b[32m"
+		yellow  = "\x1b[1;33m"
+		magenta = "\x1b[1;35m"
+		cyan    = "\x1b[36m"
+	)
+	return sqlTokenRe.ReplaceAllStringFunc(query, func(tok string) string {
+		switch {
+		case strings.HasPrefix(tok, "'"):
+			return green + tok + reset
+		case strings.HasPrefix(tok, "$"):
+			return yellow + tok + reset
+		case tok == strings.ToUpper(tok):
+			return magenta + tok + reset
+		default:
+			return cyan + tok + reset
+		}
+	})
+}
+
 func (a *app) traceSQL(label, query string, args ...any) {
 	if !a.logSQL {
 		return
@@ -37,9 +70,13 @@ func (a *app) traceSQL(label, query string, args ...any) {
 		if trimmed == "" {
 			continue
 		}
-		lines = append(lines, "  "+strings.TrimLeft(trimmed, " \t"))
+		lines = append(lines, "  "+highlightSQL(strings.TrimLeft(trimmed, " \t")))
 	}
-	log.Printf("\n── [SQL %s] args=%v ──\n%s\n", label, args, strings.Join(lines, "\n"))
+	if os.Getenv("NO_COLOR") != "" {
+		log.Printf("\n── [SQL %s] args=%v ──\n%s\n", label, args, strings.Join(lines, "\n"))
+		return
+	}
+	log.Printf("\n\x1b[90m──\x1b[0m \x1b[1;36m[SQL %s]\x1b[0m \x1b[1;33margs=%v\x1b[0m \x1b[90m──\x1b[0m\n%s\n", label, args, strings.Join(lines, "\n"))
 }
 type problem struct {
 	status  int
