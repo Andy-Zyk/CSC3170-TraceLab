@@ -225,7 +225,7 @@ func TestOfficialTestSetAndTraceability(t *testing.T) {
 	db := openTestDB(t)
 	resetDemoDB(t, db)
 
-	a := &app{db: db}
+	a := &app{db: db, logSQL: os.Getenv("TRACELAB_LOG_SQL") == "1"}
 	srv := httptest.NewServer(a.routes())
 	defer srv.Close()
 
