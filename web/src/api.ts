@@ -7,21 +7,26 @@ export type Dish = {
   price_cents: number;
 };
 export type Batch = { id: string; item_id: string; remaining: number };
+export type OrderLine = {
+  line_id: number;
+  item: string;
+  dish: string;
+  qty: number;
+  unit_cents: number;
+  line_total_cents: number;
+  sources: { batch: string; qty: number; lots: string[] }[];
+};
 export type Order = {
   id: string;
   buyer: string;
-  dish: string;
-  item: string;
   store_id: string;
   store: string;
-  qty: number;
-  unit_cents: number;
   total_cents: number;
   status: "pending" | "delivery" | "completed";
   courier_id: string | null;
   courier_name: string | null;
   created_at: string;
-  sources: { batch: string; qty: number; lots: string[] }[];
+  lines: OrderLine[];
 };
 export type Hit = {
   order_id: string;
@@ -29,7 +34,7 @@ export type Hit = {
   dish: string;
   total_cents: number;
   portions: number;
-  paths: { batch: string; qty: number }[];
+  paths: { batch: string; item: string; dish: string; qty: number }[];
 };
 export async function api<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(

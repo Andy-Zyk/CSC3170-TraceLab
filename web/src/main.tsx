@@ -17,6 +17,7 @@ type Run = (work: () => Promise<void>) => void;
 function OrderCard({
   order: o,
   admin,
+  menu,
   batches,
   action,
   onInspect,
@@ -24,18 +25,24 @@ function OrderCard({
 }: {
   order: Order;
   admin: boolean;
+  menu: Dish[];
   batches: Batch[];
   action: (path: string, body: unknown, successMsg?: string) => void;
   onInspect: (orderId: string) => void;
   onTraceLot?: (lotId: string) => void;
 }) {
-  const [qty, setQty] = useState(o.qty);
+  const [lineQtys, setLineQtys] = useState<Record<string, number>>(() =>
+    Object.fromEntries(o.lines.map((l) => [l.item, l.qty])),
+  );
+  const [addItem, setAddItem] = useState("");
   const [courier, setCourier] = useState(o.courier_id ?? "");
-  const [allocation, setAllocation] = useState<Record<string, number>>({});
+  const [allocation, setAllocation] = useState<
+    Record<string, Record<string, number>>
+  >({});
 
   useEffect(() => {
-    setQty(o.qty);
-  }, [o.qty]);
+    setLineQtys(Object.fromEntries(o.lines.map((l) => [l.item, l.qty])));
+  }, [o.lines]);
 
   useEffect(() => {
     setCourier(o.courier_id ?? "");
@@ -47,7 +54,10 @@ function OrderCard({
 
   const send = (op: string, body: unknown = {}, msg?: string) =>
     action("orders/" + o.id + "/" + op, body, msg);
-  const choices = batches.filter((b) => b.item_id === o.item);
+
+  const storeDishes = menu.filter((d) => d.store_id === o.store_id);
+  const addableDishes = storeDishes.filter((d) => !(d.id in lineQtys));
+  const totalBatches = o.lines.reduce((acc, l) => acc + l.sources.length, 0);
 
   return (
     <article>
@@ -55,9 +65,16 @@ function OrderCard({
         <code>{o.id}</code>
         <span className={"status " + o.status}>{states[o.status]}</span>
       </div>
-      <h3>
-        {o.dish} <small>({o.item}) × {o.qty}</small>
-      </h3>
+      <div className="order-lines">
+        {o.lines.map((l) => (
+          <div key={l.item} className="line">
+            <strong>
+              {l.dish} <small>({l.item}) × {l.qty}</small>
+            </strong>
+            <span>{money(l.line_total_cents)}</span>
+          </div>
+        ))}
+      </div>
       <div className="line">
         <span>
           {o.store_id} · {o.store} · Courier: {o.courier_id ?? "Unassigned"}
@@ -71,32 +88,34 @@ function OrderCard({
       </div>
       <details>
         <summary>
-          Serving Sources · {o.sources.length}{" "}
-          {o.sources.length === 1 ? "batch" : "batches"}
+          Serving Sources · {totalBatches}{" "}
+          {totalBatches === 1 ? "batch" : "batches"}
         </summary>
-        {o.sources.length ? (
-          o.sources.map((s) => (
-            <p key={s.batch}>
-              <code>{s.batch}</code> · {s.qty}{" "}
-              {s.qty === 1 ? "portion" : "portions"} · Lots:{" "}
-              {s.lots.map((lotId) =>
-                admin && onTraceLot ? (
-                  <button
-                    key={lotId}
-                    type="button"
-                    className="link-chip"
-                    onClick={() => onTraceLot(lotId)}
-                  >
-                    {lotId}
-                  </button>
-                ) : (
-                  <code key={lotId} className="lot-tag">
-                    {lotId}
-                  </code>
-                ),
-              )}
-            </p>
-          ))
+        {totalBatches ? (
+          o.lines.map((l) =>
+            l.sources.map((s) => (
+              <p key={l.item + "-" + s.batch}>
+                <code>{l.item}</code> → <code>{s.batch}</code> · {s.qty}{" "}
+                {s.qty === 1 ? "portion" : "portions"} · Lots:{" "}
+                {s.lots.map((lotId) =>
+                  admin && onTraceLot ? (
+                    <button
+                      key={lotId}
+                      type="button"
+                      className="link-chip"
+                      onClick={() => onTraceLot(lotId)}
+                    >
+                      {lotId}
+                    </button>
+                  ) : (
+                    <code key={lotId} className="lot-tag">
+                      {lotId}
+                    </code>
+                  ),
+                )}
+              </p>
+            )),
+          )
         ) : (
           <p>Not dispatched yet</p>
         )}
@@ -104,27 +123,85 @@ function OrderCard({
 
       {!admin && o.status !== "completed" && (
         <div className="ops">
+          {Object.entries(lineQtys).map(([itemId, q]) => {
+            const dishName =
+              o.lines.find((l) => l.item === itemId)?.dish ??
+              storeDishes.find((d) => d.id === itemId)?.name ??
+              itemId;
+            return (
+              <div key={itemId} className="controls">
+                <label>
+                  {dishName} ({itemId}){" "}
+                  <input
+                    type="number"
+                    min="1"
+                    value={q}
+                    onChange={(e) =>
+                      setLineQtys({ ...lineQtys, [itemId]: +e.target.value })
+                    }
+                  />
+                </label>
+                {Object.keys(lineQtys).length > 1 && (
+                  <button
+                    type="button"
+                    className="muted-btn"
+                    onClick={() => {
+                      const next = { ...lineQtys };
+                      delete next[itemId];
+                      setLineQtys(next);
+                    }}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {o.status === "pending" && addableDishes.length > 0 && (
+            <div className="controls">
+              <select
+                value={addItem}
+                onChange={(e) => setAddItem(e.target.value)}
+              >
+                <option value="">Add dish from {o.store_id}...</option>
+                {addableDishes.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.id} · {d.name} ({money(d.price_cents)})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!addItem}
+                onClick={() => {
+                  if (!addItem) return;
+                  setLineQtys({ ...lineQtys, [addItem]: 1 });
+                  setAddItem("");
+                }}
+              >
+                + Add
+              </button>
+            </div>
+          )}
           <div className="controls">
-            <label>
-              Qty{" "}
-              <input
-                type="number"
-                min="1"
-                value={qty}
-                onChange={(e) => setQty(+e.target.value)}
-              />
-            </label>
             <button
               type="button"
               className={o.status === "pending" ? "" : "muted-btn"}
               onClick={() =>
-                send("edit", { qty }, `Order ${o.id} updated to qty ${qty}`)
+                send(
+                  "edit",
+                  {
+                    items: Object.entries(lineQtys).map(([item, qty]) => ({
+                      item,
+                      qty,
+                    })),
+                  },
+                  `Order ${o.id} updated`,
+                )
               }
             >
-              Update Qty
+              Update Order
             </button>
-          </div>
-          <div className="controls">
             <button
               type="button"
               className={o.status === "delivery" ? "primary" : "muted-btn"}
@@ -164,42 +241,63 @@ function OrderCard({
           </div>
           {o.courier_id && (
             <>
-              <div className="controls">
-                {choices.map((b) => (
-                  <label key={b.id}>
-                    {b.id} (rem {b.remaining})
-                    <input
-                      type="number"
-                      min="0"
-                      max={b.remaining}
-                      value={allocation[b.id] ?? 0}
-                      onChange={(e) =>
-                        setAllocation({
-                          ...allocation,
-                          [b.id]: +e.target.value,
-                        })
-                      }
-                    />
-                  </label>
-                ))}
-              </div>
+              {o.lines.map((l) => {
+                const choices = batches.filter((b) => b.item_id === l.item);
+                const itemAlloc = allocation[l.item] ?? {};
+                return (
+                  <div key={l.item} className="dispatch-line">
+                    <small>
+                      {l.dish} ({l.item}) — need {l.qty}
+                    </small>
+                    <div className="controls">
+                      {choices.length ? (
+                        choices.map((b) => (
+                          <label key={b.id}>
+                            {b.id} (rem {b.remaining})
+                            <input
+                              type="number"
+                              min="0"
+                              max={b.remaining}
+                              value={itemAlloc[b.id] ?? 0}
+                              onChange={(e) =>
+                                setAllocation({
+                                  ...allocation,
+                                  [l.item]: {
+                                    ...itemAlloc,
+                                    [b.id]: +e.target.value,
+                                  },
+                                })
+                              }
+                            />
+                          </label>
+                        ))
+                      ) : (
+                        <small>No available batches</small>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
               <button
                 type="button"
                 className="primary"
-                disabled={!choices.length}
-                onClick={() =>
+                onClick={() => {
+                  const linesPayload: Record<
+                    string,
+                    Record<string, number>
+                  > = {};
+                  for (const l of o.lines) {
+                    const itemAlloc = allocation[l.item] ?? {};
+                    linesPayload[l.item] = Object.fromEntries(
+                      Object.entries(itemAlloc).filter(([, n]) => n > 0),
+                    );
+                  }
                   send(
                     "dispatch",
-                    {
-                      batches: Object.fromEntries(
-                        choices
-                          .filter((b) => allocation[b.id] > 0)
-                          .map((b) => [b.id, allocation[b.id]]),
-                      ),
-                    },
+                    { lines: linesPayload },
                     `Order ${o.id} dispatched`,
-                  )
-                }
+                  );
+                }}
               >
                 Dispatch Order
               </button>
@@ -278,7 +376,9 @@ function Trace({
                 </div>
                 <p>
                   Paths:{" "}
-                  {h.paths.map((p) => p.batch + " × " + p.qty).join(" / ")}
+                  {h.paths
+                    .map((p) => `${p.batch} (${p.item}) × ${p.qty}`)
+                    .join(" / ")}
                 </p>
               </div>
             ))
@@ -296,6 +396,7 @@ function App() {
   const [menu, setMenu] = useState<Dish[]>([]),
     [orders, setOrders] = useState<Order[]>([]),
     [batches, setBatches] = useState<Batch[]>([]);
+  const [cart, setCart] = useState<Record<string, number>>({});
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [traceLot, setTraceLot] = useState("L17");
   const [traceResult, setTraceResult] = useState<{
@@ -306,7 +407,6 @@ function App() {
     [isError, setIsError] = useState(false),
     [busy, setBusy] = useState(false),
     [filter, setFilter] = useState("");
-  const [qty, setQty] = useState(2);
 
   async function refresh(u: User) {
     const [m, o, b] = await Promise.all([
@@ -365,9 +465,7 @@ function App() {
         if (hits) setTraceResult({ lot: traceResult.lot, hits });
       }
       setNotice(
-        res.id
-          ? "Created order " + res.id
-          : (successMsg ?? "Order updated"),
+        res.id ? "Created order " + res.id : (successMsg ?? "Order updated"),
       );
     });
   }
@@ -394,6 +492,30 @@ function App() {
     setPassword(admin ? "Jia12345" : "Zhen12345");
   }
 
+  function addToCart(dish: Dish) {
+    const existingIds = Object.keys(cart).filter((id) => cart[id] > 0);
+    if (existingIds.length > 0) {
+      const firstDish = menu.find((d) => d.id === existingIds[0]);
+      if (firstDish && firstDish.store_id !== dish.store_id) {
+        setIsError(true);
+        setNotice(
+          `Cart is scoped to ${firstDish.store_id}; clear cart before ordering from ${dish.store_id}`,
+        );
+        return;
+      }
+    }
+    setCart({ ...cart, [dish.id]: (cart[dish.id] ?? 0) + 1 });
+  }
+
+  const cartEntries = Object.entries(cart)
+    .filter(([, q]) => q > 0)
+    .map(([id, qty]) => ({ dish: menu.find((d) => d.id === id)!, qty }))
+    .filter((e) => e.dish);
+  const cartTotal = cartEntries.reduce(
+    (sum, e) => sum + e.dish.price_cents * e.qty,
+    0,
+  );
+
   const admin = user?.role === "admin";
 
   return (
@@ -408,6 +530,7 @@ function App() {
                 run(async () => {
                   await api("logout", {});
                   setUser(null);
+                  setCart({});
                   setSelectedOrder(null);
                   setTraceResult(null);
                   setFilter("");
@@ -478,18 +601,7 @@ function App() {
               />
             ) : (
               <section>
-                <div className="line">
-                  <h2>Menu</h2>
-                  <label>
-                    Order Qty{" "}
-                    <input
-                      type="number"
-                      min="1"
-                      value={qty}
-                      onChange={(e) => setQty(+e.target.value)}
-                    />
-                  </label>
-                </div>
+                <h2>Menu</h2>
                 <div className="grid">
                   {menu.map((m) => (
                     <article key={m.id}>
@@ -502,14 +614,74 @@ function App() {
                         <button
                           type="button"
                           className="primary"
-                          onClick={() => action("orders", { item: m.id, qty })}
+                          onClick={() => addToCart(m)}
                         >
-                          Place Order
+                          + Add to Cart
                         </button>
                       </div>
                     </article>
                   ))}
                 </div>
+                {cartEntries.length > 0 && (
+                  <div className="detail-panel">
+                    <div className="line">
+                      <h3>
+                        Cart ({cartEntries[0].dish.store_id} ·{" "}
+                        {cartEntries[0].dish.store})
+                      </h3>
+                      <button type="button" onClick={() => setCart({})}>
+                        Clear Cart
+                      </button>
+                    </div>
+                    {cartEntries.map(({ dish, qty }) => (
+                      <div key={dish.id} className="line">
+                        <span>
+                          {dish.name} (<code>{dish.id}</code>) ·{" "}
+                          {money(dish.price_cents)} each
+                        </span>
+                        <span className="controls">
+                          <input
+                            type="number"
+                            min="1"
+                            value={qty}
+                            onChange={(e) =>
+                              setCart({ ...cart, [dish.id]: +e.target.value })
+                            }
+                          />
+                          <strong>{money(dish.price_cents * qty)}</strong>
+                          <button
+                            type="button"
+                            className="muted-btn"
+                            onClick={() => {
+                              const next = { ...cart };
+                              delete next[dish.id];
+                              setCart(next);
+                            }}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      </div>
+                    ))}
+                    <div className="line detail-row">
+                      <strong>Total: {money(cartTotal)}</strong>
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() => {
+                          const items = cartEntries.map((e) => ({
+                            item: e.dish.id,
+                            qty: e.qty,
+                          }));
+                          setCart({});
+                          action("orders", { items });
+                        }}
+                      >
+                        Place Order
+                      </button>
+                    </div>
+                  </div>
+                )}
               </section>
             )}
 
@@ -535,12 +707,7 @@ function App() {
                     {selectedOrder.store}
                   </p>
                   <p>
-                    <strong>Item:</strong> {selectedOrder.item} ·{" "}
-                    {selectedOrder.dish}
-                  </p>
-                  <p>
-                    <strong>Pricing:</strong> {selectedOrder.qty} ×{" "}
-                    {money(selectedOrder.unit_cents)} ={" "}
+                    <strong>Total:</strong>{" "}
                     <strong>{money(selectedOrder.total_cents)}</strong>
                   </p>
                   <p>
@@ -557,36 +724,44 @@ function App() {
                   </p>
                 </div>
                 <div className="detail-sources">
-                  <strong>Serving Batches &amp; Ingredient Lots:</strong>
-                  {selectedOrder.sources.length ? (
-                    <ul>
-                      {selectedOrder.sources.map((s) => (
-                        <li key={s.batch}>
-                          Batch <code>{s.batch}</code>: {s.qty}{" "}
-                          {s.qty === 1 ? "portion" : "portions"} — Ingredient
-                          Lots:{" "}
-                          {s.lots.map((lotId) =>
-                            admin ? (
-                              <button
-                                key={lotId}
-                                type="button"
-                                className="link-chip"
-                                onClick={() => queryLot(lotId)}
-                              >
-                                {lotId}
-                              </button>
-                            ) : (
-                              <code key={lotId} className="lot-tag">
-                                {lotId}
-                              </code>
-                            ),
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p>Not dispatched yet — no kitchen batch recorded.</p>
-                  )}
+                  <strong>Order Lines &amp; Serving Batches:</strong>
+                  <ul>
+                    {selectedOrder.lines.map((l) => (
+                      <li key={l.item}>
+                        <code>{l.item}</code> {l.dish}: {l.qty} ×{" "}
+                        {money(l.unit_cents)} ={" "}
+                        <strong>{money(l.line_total_cents)}</strong>
+                        {l.sources.length ? (
+                          <ul>
+                            {l.sources.map((s) => (
+                              <li key={s.batch}>
+                                Batch <code>{s.batch}</code>: {s.qty}{" "}
+                                {s.qty === 1 ? "portion" : "portions"} — Lots:{" "}
+                                {s.lots.map((lotId) =>
+                                  admin ? (
+                                    <button
+                                      key={lotId}
+                                      type="button"
+                                      className="link-chip"
+                                      onClick={() => queryLot(lotId)}
+                                    >
+                                      {lotId}
+                                    </button>
+                                  ) : (
+                                    <code key={lotId} className="lot-tag">
+                                      {lotId}
+                                    </code>
+                                  ),
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <span> — Not dispatched yet</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               </section>
             )}
@@ -615,6 +790,7 @@ function App() {
                       key={o.id}
                       order={o}
                       admin={admin}
+                      menu={menu}
                       batches={batches}
                       action={action}
                       onInspect={inspectOrder}

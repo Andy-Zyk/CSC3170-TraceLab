@@ -209,3 +209,9 @@ aside button {
 .trace-hit p {
   margin: 0.35rem 0 0;
 }
+.order-lines {
+  margin: 0.65rem 0;
+}
+.dispatch-line {
+  margin-bottom: 0.5rem;
+}
