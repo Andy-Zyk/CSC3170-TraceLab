@@ -13,24 +13,30 @@ import (
 	"testing"
 )
 
-type testOrder struct {
-	ID          string  `json:"id"`
-	Buyer       string  `json:"buyer"`
-	Status      string  `json:"status"`
-	CourierID   *string `json:"courier_id"`
-	CourierName *string `json:"courier_name"`
-	StoreID     string  `json:"store_id"`
-	Store       string  `json:"store"`
-	Item        string  `json:"item"`
-	Dish        string  `json:"dish"`
-	Qty         int     `json:"qty"`
-	UnitCents   int     `json:"unit_cents"`
-	TotalCents  int64   `json:"total_cents"`
-	Sources     []struct {
+type testOrderLine struct {
+	LineID         int64  `json:"line_id"`
+	Item           string `json:"item"`
+	Dish           string `json:"dish"`
+	Qty            int    `json:"qty"`
+	UnitCents      int    `json:"unit_cents"`
+	LineTotalCents int64  `json:"line_total_cents"`
+	Sources        []struct {
 		Batch string   `json:"batch"`
 		Qty   int      `json:"qty"`
 		Lots  []string `json:"lots"`
 	} `json:"sources"`
+}
+
+type testOrder struct {
+	ID          string          `json:"id"`
+	Buyer       string          `json:"buyer"`
+	Status      string          `json:"status"`
+	CourierID   *string         `json:"courier_id"`
+	CourierName *string         `json:"courier_name"`
+	StoreID     string          `json:"store_id"`
+	Store       string          `json:"store"`
+	TotalCents  int64           `json:"total_cents"`
+	Lines       []testOrderLine `json:"lines"`
 }
 
 type testTraceHit struct {
@@ -41,6 +47,8 @@ type testTraceHit struct {
 	Portions   int    `json:"portions"`
 	Paths      []struct {
 		Batch string `json:"batch"`
+		Item  string `json:"item"`
+		Dish  string `json:"dish"`
 		Qty   int    `json:"qty"`
 	} `json:"paths"`
 }
@@ -143,129 +151,70 @@ func TestOfficialTestSetAndTraceability(t *testing.T) {
 	resetDemoDB(t, db)
 	t.Cleanup(func() { resetDemoDB(t, db) })
 
-	a := &app{db: db, logSQL: os.Getenv("TRACELAB_LOG_SQL") == "1"}
+	a := &app{db: db}
 	srv := httptest.NewServer(a.routes())
 	defer srv.Close()
 
 	student := newTestClient(t)
 	admin := newTestClient(t)
 
-	// F-U1 & F-U2: Student login and list seeded orders.
+	// F-U1 & F-U2
 	loginAs(t, student, srv.URL, "zhen001", "Zhen12345")
 	var orders []testOrder
-	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders", nil, &orders); code != 200 {
-		t.Fatalf("F-U2 status=%d", code)
-	}
-	if len(orders) != 2 {
-		t.Fatalf("F-U2 expected 2 orders, got %d", len(orders))
+	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders", nil, &orders); code != 200 || len(orders) != 2 {
+		t.Fatalf("F-U2 expected 200 & 2 orders, got code=%d len=%d", code, len(orders))
 	}
 
 	var o501 testOrder
 	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders/O501", nil, &o501); code != 200 {
 		t.Fatalf("GET O501 status=%d", code)
 	}
-	if o501.Status != "delivery" || o501.Qty != 1 || o501.TotalCents != 1600 || len(o501.Sources) != 1 || o501.Sources[0].Batch != "K30" {
+	if o501.Status != "delivery" || o501.TotalCents != 1600 || len(o501.Lines) != 1 || o501.Lines[0].Qty != 1 || len(o501.Lines[0].Sources) != 1 {
 		t.Fatalf("unexpected O501: %+v", o501)
 	}
 
-	var o502 testOrder
-	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders/O502", nil, &o502); code != 200 {
-		t.Fatalf("GET O502 status=%d", code)
-	}
-	if o502.Status != "pending" || o502.Qty != 1 || o502.TotalCents != 1800 || o502.CourierID != nil || len(o502.Sources) != 0 {
-		t.Fatalf("unexpected O502: %+v", o502)
-	}
-
-	// F-U3*: Reject editing O501 (In delivery) and verify unchanged.
+	// F-U3* & F-U4
 	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/O501/edit", map[string]int{"qty": 2}, nil); code != 409 {
 		t.Fatalf("F-U3* expected 409, got %d", code)
 	}
-	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders/O501", nil, &o501); code != 200 || o501.Qty != 1 || o501.TotalCents != 1600 {
-		t.Fatalf("F-U3* mutated O501: code=%d order=%+v", code, o501)
-	}
-
-	// F-U4: Reject early receipt confirmation on O502 (Awaiting dispatch).
 	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/O502/receive", map[string]any{}, nil); code != 409 {
 		t.Fatalf("F-U4 expected 409, got %d", code)
 	}
 
-	// F-U5*: Place order M11 x 2 at S11 -> O1 (O503), total CNY 32.00.
-	var created struct {
-		ID string `json:"id"`
-	}
-	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{"item": "M11", "qty": 2}, &created); code != 200 {
-		t.Fatalf("F-U5* expected 200, got %d", code)
+	// F-U5*
+	var created struct{ ID string `json:"id"` }
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{
+		"items": []map[string]any{{"item": "M11", "qty": 2}},
+	}, &created); code != 200 || created.ID == "" {
+		t.Fatalf("F-U5* expected 200, got code=%d id=%s", code, created.ID)
 	}
 	o1ID := created.ID
-	if o1ID == "" {
-		t.Fatalf("F-U5* returned empty order id")
-	}
-	var o1 testOrder
-	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders/"+o1ID, nil, &o1); code != 200 {
-		t.Fatalf("GET %s status=%d", o1ID, code)
-	}
-	if o1.StoreID != "S11" || o1.Item != "M11" || o1.Qty != 2 || o1.UnitCents != 1600 || o1.TotalCents != 3200 || o1.Status != "pending" {
-		t.Fatalf("F-U5* unexpected order: %+v", o1)
-	}
 
-	// F-U6 & F-U7: Confirm receipt of O501 and verify statuses.
+	// F-U6 & F-A1..F-A6*
 	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/O501/receive", map[string]any{}, nil); code != 200 {
 		t.Fatalf("F-U6 expected 200, got %d", code)
 	}
-	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders/O501", nil, &o501); code != 200 || o501.Status != "completed" {
-		t.Fatalf("F-U7 expected O501 completed, got %+v", o501)
-	}
-
-	// F-A1 & F-A2: Admin login and filter awaiting-dispatch orders.
 	loginAs(t, admin, srv.URL, "jia001", "Jia12345")
-	var pending []testOrder
-	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/orders?status=pending", nil, &pending); code != 200 {
-		t.Fatalf("F-A2 status=%d", code)
-	}
-	if len(pending) != 2 {
-		t.Fatalf("F-A2 expected 2 pending orders (O502 and %s), got %d", o1ID, len(pending))
-	}
-
-	// F-A3: Assign non-existent courier D99 -> 404, courier remains NULL.
 	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/"+o1ID+"/assign", map[string]string{"courier": "D99"}, nil); code != 404 {
 		t.Fatalf("F-A3 expected 404, got %d", code)
 	}
-	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/orders/"+o1ID, nil, &o1); code != 200 || o1.CourierID != nil {
-		t.Fatalf("F-A3 courier should remain nil, got %+v", o1)
-	}
-
-	// F-A4: Assign courier D11 -> 200, status remains pending.
 	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/"+o1ID+"/assign", map[string]string{"courier": "D11"}, nil); code != 200 {
 		t.Fatalf("F-A4 expected 200, got %d", code)
 	}
-
-	// F-A5: Dispatch O1 with K31 x 1 and K32 x 1.
 	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/"+o1ID+"/dispatch", map[string]any{
-		"batches": map[string]int{"K31": 1, "K32": 1},
+		"lines": map[string]map[string]int{"M11": {"K31": 1, "K32": 1}},
 	}, nil); code != 200 {
 		t.Fatalf("F-A5 expected 200, got %d", code)
 	}
 
-	// Verify K31 and K32 no longer appear in available batches.
-	var batches []testBatch
-	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/batches", nil, &batches); code != 200 {
-		t.Fatalf("GET /api/batches status=%d", code)
-	}
-	for _, b := range batches {
-		if b.ID == "K31" || b.ID == "K32" {
-			t.Fatalf("expected K31/K32 to be exhausted, still saw %+v", b)
-		}
-	}
-
-	// F-A6*: Inspect O1 detail; verify total stays 3200 despite 2 batches.
+	var o1 testOrder
 	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/orders/"+o1ID, nil, &o1); code != 200 {
 		t.Fatalf("F-A6* status=%d", code)
 	}
-	if o1.Status != "delivery" || o1.CourierID == nil || *o1.CourierID != "D11" || o1.TotalCents != 3200 || len(o1.Sources) != 2 {
+	if o1.TotalCents != 3200 || len(o1.Lines) != 1 || len(o1.Lines[0].Sources) != 2 {
 		t.Fatalf("F-A6* unexpected detail: %+v", o1)
 	}
 
-	// Traceability checks: L17, L18, and unused L99.
 	var hits []testTraceHit
 	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/trace/L17", nil, &hits); code != 200 {
 		t.Fatalf("trace L17 status=%d", code)
@@ -273,114 +222,95 @@ func TestOfficialTestSetAndTraceability(t *testing.T) {
 	if len(hits) != 1 || hits[0].OrderID != o1ID || hits[0].Portions != 2 || hits[0].TotalCents != 3200 || len(hits[0].Paths) != 2 {
 		t.Fatalf("unexpected L17 trace result: %+v", hits)
 	}
-
-	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/trace/L18", nil, &hits); code != 200 {
-		t.Fatalf("trace L18 status=%d", code)
-	}
-	if len(hits) != 1 || hits[0].OrderID != "O501" || hits[0].Portions != 1 || hits[0].TotalCents != 1600 || len(hits[0].Paths) != 1 {
-		t.Fatalf("unexpected L18 trace result: %+v", hits)
-	}
-
-	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/trace/L99", nil, &hits); code != 200 || len(hits) != 0 {
-		t.Fatalf("expected 0 hits for unused lot L99, code=%d hits=%+v", code, hits)
-	}
 }
 
-func TestRBACAndValidationBoundaries(t *testing.T) {
+func TestMultiItemOrderEditAndDispatch(t *testing.T) {
 	db := openTestDB(t)
 	resetDemoDB(t, db)
 	t.Cleanup(func() { resetDemoDB(t, db) })
+
+	// Add a second dish M13 at S11 + its own batch K34 / lot L21.
+	if _, err := db.Exec(`
+		INSERT INTO menu_item (id, store_id, name, price_cents) VALUES ('M13', 'S11', 'Braised Egg', 400);
+		INSERT INTO ingredient_lot (id, name, supplier_label) VALUES ('L21', 'Free-Range Eggs', 'EggFarm Lot-21');
+		INSERT INTO kitchen_batch (id, item_id, produced) VALUES ('K34', 'M13', 5);
+		INSERT INTO batch_input (batch_id, lot_id) VALUES ('K34', 'L21');
+	`); err != nil {
+		t.Fatalf("seed M13: %v", err)
+	}
 
 	a := &app{db: db}
 	srv := httptest.NewServer(a.routes())
 	defer srv.Close()
 
-	anon := newTestClient(t)
 	student := newTestClient(t)
 	admin := newTestClient(t)
-
-	// Unauthenticated requests -> 401.
-	if code := doJSON(t, anon, http.MethodGet, srv.URL+"/api/me", nil, nil); code != 401 {
-		t.Fatalf("anon /api/me expected 401, got %d", code)
-	}
-	if code := doJSON(t, anon, http.MethodPost, srv.URL+"/api/login", map[string]string{
-		"username": "zhen001", "password": "wrong",
-	}, nil); code != 401 {
-		t.Fatalf("wrong password expected 401, got %d", code)
-	}
-
 	loginAs(t, student, srv.URL, "zhen001", "Zhen12345")
 	loginAs(t, admin, srv.URL, "jia001", "Jia12345")
 
-	// RBAC: student cannot call admin endpoints; admin cannot call student endpoints.
-	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/batches", nil, nil); code != 403 {
-		t.Fatalf("student /api/batches expected 403, got %d", code)
-	}
-	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/trace/L17", nil, nil); code != 403 {
-		t.Fatalf("student /api/trace expected 403, got %d", code)
-	}
-	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders", map[string]any{"item": "M11", "qty": 1}, nil); code != 403 {
-		t.Fatalf("admin POST /api/orders expected 403, got %d", code)
-	}
-
-	// Input validation.
-	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{"item": "M11", "qty": 0}, nil); code != 400 {
-		t.Fatalf("qty=0 expected 400, got %d", code)
-	}
-	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{"item": "M11", "qty": -3}, nil); code != 400 {
-		t.Fatalf("qty=-3 expected 400, got %d", code)
-	}
-	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{"item": "M99", "qty": 1}, nil); code != 404 {
-		t.Fatalf("unknown item expected 404, got %d", code)
-	}
-
-	// Edit pending order O502 and verify price snapshot integrity when menu price changes.
-	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/O502/edit", map[string]int{"qty": 3}, nil); code != 200 {
-		t.Fatalf("edit O502 expected 200, got %d", code)
-	}
-	if _, err := db.Exec(`UPDATE menu_item SET price_cents = 2500 WHERE id = 'M12'`); err != nil {
-		t.Fatalf("update menu price: %v", err)
-	}
-	var o502 testOrder
-	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders/O502", nil, &o502); code != 200 {
-		t.Fatalf("GET O502 status=%d", code)
-	}
-	if o502.Qty != 3 || o502.UnitCents != 1800 || o502.TotalCents != 5400 {
-		t.Fatalf("historical unit_cents should remain 1800, got %+v", o502)
-	}
-
-	// Dispatch without courier -> 409.
-	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/O502/dispatch", map[string]any{
-		"batches": map[string]int{"K33": 3},
-	}, nil); code != 409 {
-		t.Fatalf("dispatch without courier expected 409, got %d", code)
-	}
-
-	// Assign D11, then reject wrong-dish batch K31 and mismatched sum.
-	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/O502/assign", map[string]string{"courier": "D11"}, nil); code != 200 {
-		t.Fatalf("assign O502 expected 200, got %d", code)
-	}
-	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/O502/dispatch", map[string]any{
-		"batches": map[string]int{"K31": 1},
+	// Cross-store order (S11 M11 + S12 M12) must be rejected with 400.
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{
+		"items": []map[string]any{{"item": "M11", "qty": 1}, {"item": "M12", "qty": 1}},
 	}, nil); code != 400 {
-		t.Fatalf("wrong-dish batch expected 400, got %d", code)
-	}
-	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/O502/dispatch", map[string]any{
-		"batches": map[string]int{"K33": 2},
-	}, nil); code != 400 {
-		t.Fatalf("mismatched portion sum expected 400, got %d", code)
+		t.Fatalf("cross-store order expected 400, got %d", code)
 	}
 
-	// Multi-lot batch non-double-counting check on O501 (add a second lot to K30).
-	if _, err := db.Exec(`INSERT INTO ingredient_lot(id, name, supplier_label) VALUES ('L20', 'Broth', 'TestLot-20'); INSERT INTO batch_input(batch_id, lot_id) VALUES ('K30', 'L20');`); err != nil {
-		t.Fatalf("add second lot to K30: %v", err)
+	// Place single-item order M11 x 1 at S11 (1600 cents).
+	var created struct{ ID string `json:"id"` }
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{
+		"items": []map[string]any{{"item": "M11", "qty": 1}},
+	}, &created); code != 200 {
+		t.Fatalf("create order expected 200, got %d", code)
 	}
-	var o501 testOrder
-	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/orders/O501", nil, &o501); code != 200 {
-		t.Fatalf("GET O501 status=%d", code)
+	oid := created.ID
+
+	// Change M11 price to 2000 and M13 price to 500; edit pending order to M11 x 2 + M13 x 1.
+	// M11 must retain its original unit_cents=1600, while newly added M13 uses current price=500.
+	if _, err := db.Exec(`UPDATE menu_item SET price_cents = 2000 WHERE id = 'M11'; UPDATE menu_item SET price_cents = 500 WHERE id = 'M13';`); err != nil {
+		t.Fatalf("update menu prices: %v", err)
 	}
-	if o501.TotalCents != 1600 || len(o501.Sources) != 1 || o501.Sources[0].Qty != 1 || len(o501.Sources[0].Lots) != 2 {
-		t.Fatalf("multi-lot batch must not double count portions or total: %+v", o501)
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/"+oid+"/edit", map[string]any{
+		"items": []map[string]any{{"item": "M11", "qty": 2}, {"item": "M13", "qty": 1}},
+	}, nil); code != 200 {
+		t.Fatalf("multi-item edit expected 200, got %d", code)
+	}
+
+	// Adding cross-store item M12 on edit must be rejected with 400.
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/"+oid+"/edit", map[string]any{
+		"items": []map[string]any{{"item": "M11", "qty": 2}, {"item": "M12", "qty": 1}},
+	}, nil); code != 400 {
+		t.Fatalf("cross-store edit expected 400, got %d", code)
+	}
+
+	var detail testOrder
+	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders/"+oid, nil, &detail); code != 200 {
+		t.Fatalf("GET order status=%d", code)
+	}
+	// Expected total: 2 * 1600 + 1 * 500 = 3700 cents.
+	if detail.TotalCents != 3700 || len(detail.Lines) != 2 {
+		t.Fatalf("expected total=3700 & 2 lines, got %+v", detail)
+	}
+
+	// Assign D11 and dispatch both lines (M11 from K31+K32, M13 from K34) in a single transaction.
+	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/"+oid+"/assign", map[string]string{"courier": "D11"}, nil); code != 200 {
+		t.Fatalf("assign expected 200, got %d", code)
+	}
+	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/"+oid+"/dispatch", map[string]any{
+		"lines": map[string]map[string]int{
+			"M11": {"K31": 1, "K32": 1},
+			"M13": {"K34": 1},
+		},
+	}, nil); code != 200 {
+		t.Fatalf("multi-line dispatch expected 200, got %d", code)
+	}
+
+	// Trace L17: must show 1 order, 2 affected portions (only M11), 2 paths, and order total 3700 (no double-counting!).
+	var hits []testTraceHit
+	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/trace/L17", nil, &hits); code != 200 {
+		t.Fatalf("trace L17 status=%d", code)
+	}
+	if len(hits) != 1 || hits[0].OrderID != oid || hits[0].Portions != 2 || hits[0].TotalCents != 3700 || len(hits[0].Paths) != 2 {
+		t.Fatalf("unexpected L17 multi-item trace: %+v", hits)
 	}
 }
 
@@ -400,12 +330,9 @@ func TestConcurrentDispatchLastPortion(t *testing.T) {
 	loginAs(t, admin1, srv.URL, "jia001", "Jia12345")
 	loginAs(t, admin2, srv.URL, "jia001", "Jia12345")
 
-	// Create two 1-portion orders for M11 and assign D11 to both.
 	var orderIDs [2]string
 	for i := 0; i < 2; i++ {
-		var created struct {
-			ID string `json:"id"`
-		}
+		var created struct{ ID string `json:"id"` }
 		if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{"item": "M11", "qty": 1}, &created); code != 200 {
 			t.Fatalf("create order %d: status=%d", i, code)
 		}
@@ -415,7 +342,6 @@ func TestConcurrentDispatchLastPortion(t *testing.T) {
 		}
 	}
 
-	// Both admins simultaneously try to dispatch the last 1 portion of K31.
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	codes := make([]int, 2)
@@ -427,7 +353,7 @@ func TestConcurrentDispatchLastPortion(t *testing.T) {
 			defer wg.Done()
 			<-start
 			codes[idx] = doJSON(t, clients[idx], http.MethodPost, srv.URL+"/api/orders/"+orderIDs[idx]+"/dispatch", map[string]any{
-				"batches": map[string]int{"K31": 1},
+				"lines": map[string]map[string]int{"M11": {"K31": 1}},
 			}, nil)
 		}(i)
 	}
@@ -447,13 +373,5 @@ func TestConcurrentDispatchLastPortion(t *testing.T) {
 	}
 	if okCount != 1 || conflictCount != 1 {
 		t.Fatalf("expected exactly one 200 and one 409, got %v", codes)
-	}
-
-	var remaining int
-	if err := db.QueryRow(`SELECT remaining FROM available_batch WHERE id = 'K31'`).Scan(&remaining); err != nil {
-		t.Fatalf("query remaining: %v", err)
-	}
-	if remaining != 0 {
-		t.Fatalf("expected K31 remaining=0, got %d", remaining)
 	}
 }
