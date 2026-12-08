@@ -16,6 +16,14 @@ The system runs as **separate client, server, and database processes**:
 - Go 1.22+
 - Node.js 22.12+ and npm
 
+### Third-Party Dependencies
+
+All third-party dependencies are declared in `compose.yaml`, `api/go.mod` (`api/go.sum`), and `web/package.json` (`web/package-lock.json`):
+
+- **Database**: `postgres:17-alpine` with built-in PostgreSQL extension `pgcrypto` (bcrypt password hashing).
+- **Backend (Go)**: `github.com/lib/pq` (PostgreSQL driver); all HTTP routing and session handling use the Go standard library.
+- **Frontend (TypeScript/React)**: `react`, `react-dom`, `vite`, `typescript`, `@types/react`, `@types/react-dom` (plus optional Google Fonts `Newsreader`, `Inter`, `JetBrains Mono` with offline system font fallbacks).
+
 ## Quick Start
 
 ### Option A: Cross-Platform Manual Startup (Recommended for Client–Server Verification)
