@@ -9,7 +9,6 @@ import (
 func TestRegistrationAndProfileUpdate(t *testing.T) {
 	db := openTestDB(t)
 	resetDemoDB(t, db)
-	t.Cleanup(func() { resetDemoDB(t, db) })
 
 	a := &app{db: db}
 	srv := httptest.NewServer(a.routes())
@@ -71,7 +70,6 @@ func TestRegistrationAndProfileUpdate(t *testing.T) {
 func TestAdminStoreAndCourierCRUD(t *testing.T) {
 	db := openTestDB(t)
 	resetDemoDB(t, db)
-	t.Cleanup(func() { resetDemoDB(t, db) })
 
 	a := &app{db: db}
 	srv := httptest.NewServer(a.routes())
@@ -90,12 +88,32 @@ func TestAdminStoreAndCourierCRUD(t *testing.T) {
 		t.Fatalf("student POST /api/couriers expected 403, got %d", code)
 	}
 
-	// Create temporary store S99 and courier D90.
+	// Create temporary store S99 and courier D90, then rename S99 (F13) and view it (F14).
 	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/stores", map[string]string{"id": "S99", "name": "Temp Cafe"}, nil); code != 200 {
 		t.Fatalf("create store S99 expected 200, got %d", code)
 	}
 	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/stores", map[string]string{"id": "S99", "name": "Dup"}, nil); code != 409 {
 		t.Fatalf("duplicate store S99 expected 409, got %d", code)
+	}
+	if code := doJSON(t, student, http.MethodPatch, srv.URL+"/api/stores/S99", map[string]string{"name": "Hack"}, nil); code != 403 {
+		t.Fatalf("student PATCH /api/stores expected 403, got %d", code)
+	}
+	var renamed struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if code := doJSON(t, admin, http.MethodPatch, srv.URL+"/api/stores/S99", map[string]string{"name": "Temp Cafe Revised"}, &renamed); code != 200 {
+		t.Fatalf("rename store S99 expected 200, got %d", code)
+	}
+	if renamed.ID != "S99" || renamed.Name != "Temp Cafe Revised" {
+		t.Fatalf("unexpected renamed store: %+v", renamed)
+	}
+	var viewed struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/stores/S99", nil, &viewed); code != 200 || viewed.ID != "S99" || viewed.Name != "Temp Cafe Revised" {
+		t.Fatalf("GET /api/stores/S99 mismatch: code=%d store=%+v", code, viewed)
 	}
 	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/couriers", map[string]string{"id": "D90", "name": "Temp Courier"}, nil); code != 200 {
 		t.Fatalf("create courier D90 expected 200, got %d", code)

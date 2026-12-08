@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -59,38 +63,109 @@ type testBatch struct {
 	Remaining int    `json:"remaining"`
 }
 
+var testDBSeq atomic.Uint64
+
+func replaceDBName(dsn, dbName string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	u.Path = "/" + dbName
+	return u.String(), nil
+}
+
+// openTestDB creates an isolated temporary PostgreSQL database (tracelab_test_*)
+// so running `go test` never touches or wipes the application's live `tracelab` database.
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://tracelab:local_tracelab@127.0.0.1:15432/tracelab?sslmode=disable"
+	baseDSN := os.Getenv("TEST_DATABASE_URL")
+	if baseDSN == "" {
+		baseDSN = os.Getenv("DATABASE_URL")
 	}
-	db, err := sql.Open("postgres", dsn)
+	if baseDSN == "" {
+		baseDSN = "postgres://tracelab:local_tracelab@127.0.0.1:15432/tracelab?sslmode=disable"
+	}
+
+	adminDSN, err := replaceDBName(baseDSN, "postgres")
 	if err != nil {
-		t.Fatalf("open db: %v", err)
+		t.Fatalf("parse dsn: %v", err)
+	}
+	adminDB, err := sql.Open("postgres", adminDSN)
+	if err != nil {
+		t.Fatalf("open admin db: %v", err)
+	}
+	if err := adminDB.Ping(); err != nil {
+		adminDB.Close()
+		t.Skipf("skipping integration test (database unreachable at %s): %v", adminDSN, err)
+	}
+
+	tempName := fmt.Sprintf("tracelab_test_%d_%d", os.Getpid(), testDBSeq.Add(1))
+	if _, err := adminDB.Exec(`CREATE DATABASE ` + tempName); err != nil {
+		adminDB.Close()
+		t.Fatalf("create temp test db %s: %v", tempName, err)
+	}
+
+	tempDSN, err := replaceDBName(baseDSN, tempName)
+	if err != nil {
+		_, _ = adminDB.Exec(`DROP DATABASE IF EXISTS ` + tempName + ` WITH (FORCE)`)
+		adminDB.Close()
+		t.Fatalf("build temp dsn: %v", err)
+	}
+	db, err := sql.Open("postgres", tempDSN)
+	if err != nil {
+		_, _ = adminDB.Exec(`DROP DATABASE IF EXISTS ` + tempName + ` WITH (FORCE)`)
+		adminDB.Close()
+		t.Fatalf("open temp test db: %v", err)
 	}
 	if err := db.Ping(); err != nil {
 		db.Close()
-		t.Skipf("skipping integration test (database unreachable at %s): %v", dsn, err)
+		_, _ = adminDB.Exec(`DROP DATABASE IF EXISTS ` + tempName + ` WITH (FORCE)`)
+		adminDB.Close()
+		t.Fatalf("ping temp test db: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
+
+	t.Cleanup(func() {
+		db.Close()
+		_, _ = adminDB.Exec(`DROP DATABASE IF EXISTS ` + tempName + ` WITH (FORCE)`)
+		adminDB.Close()
+	})
 	return db
+}
+
+func assertIsolatedTestDB(t *testing.T, db *sql.DB) {
+	t.Helper()
+	var current string
+	if err := db.QueryRow(`SELECT current_database()`).Scan(&current); err != nil {
+		t.Fatalf("check current_database(): %v", err)
+	}
+	if !strings.HasPrefix(current, "tracelab_test_") {
+		t.Fatalf("refusing destructive reset on non-test database %q", current)
+	}
+}
+
+func resetWithSQLFiles(t *testing.T, db *sql.DB, files ...string) {
+	t.Helper()
+	assertIsolatedTestDB(t, db)
+	if _, err := db.Exec(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+		t.Fatalf("reset schema: %v", err)
+	}
+	for _, f := range files {
+		sqlBytes, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		if _, err := db.Exec(string(sqlBytes)); err != nil {
+			t.Fatalf("exec %s: %v", f, err)
+		}
+	}
 }
 
 func resetDemoDB(t *testing.T, db *sql.DB) {
 	t.Helper()
-	if _, err := db.Exec(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
-		t.Fatalf("reset schema: %v", err)
-	}
-	for _, name := range []string{"01_schema.sql", "02_seed.sql"} {
-		sqlBytes, err := os.ReadFile(filepath.Join("..", "db", name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		if _, err := db.Exec(string(sqlBytes)); err != nil {
-			t.Fatalf("exec %s: %v", name, err)
-		}
-	}
+	resetWithSQLFiles(t, db,
+		filepath.Join("..", "db", "01_schema.sql"),
+		filepath.Join("..", "db", "02_seed.sql"),
+	)
 }
 
 func newTestClient(t *testing.T) *http.Client {
@@ -149,7 +224,6 @@ func loginAs(t *testing.T, client *http.Client, baseURL, username, password stri
 func TestOfficialTestSetAndTraceability(t *testing.T) {
 	db := openTestDB(t)
 	resetDemoDB(t, db)
-	t.Cleanup(func() { resetDemoDB(t, db) })
 
 	a := &app{db: db}
 	srv := httptest.NewServer(a.routes())
@@ -238,7 +312,6 @@ func TestOfficialTestSetAndTraceability(t *testing.T) {
 func TestRBACAndValidationBoundaries(t *testing.T) {
 	db := openTestDB(t)
 	resetDemoDB(t, db)
-	t.Cleanup(func() { resetDemoDB(t, db) })
 
 	a := &app{db: db}
 	srv := httptest.NewServer(a.routes())
@@ -354,7 +427,6 @@ func TestRBACAndValidationBoundaries(t *testing.T) {
 func TestMultiItemOrderEditAndDispatch(t *testing.T) {
 	db := openTestDB(t)
 	resetDemoDB(t, db)
-	t.Cleanup(func() { resetDemoDB(t, db) })
 
 	// Add a second dish M13 at S11 + its own batch K34 / lot L21.
 	if _, err := db.Exec(`
@@ -444,7 +516,6 @@ func TestMultiItemOrderEditAndDispatch(t *testing.T) {
 func TestConcurrentDispatchLastPortion(t *testing.T) {
 	db := openTestDB(t)
 	resetDemoDB(t, db)
-	t.Cleanup(func() { resetDemoDB(t, db) })
 
 	a := &app{db: db}
 	srv := httptest.NewServer(a.routes())

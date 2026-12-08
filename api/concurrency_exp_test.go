@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,25 +9,16 @@ import (
 
 func loadK90Seed(t *testing.T, db *sql.DB) {
 	t.Helper()
-	if _, err := db.Exec(`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
-		t.Fatalf("reset schema: %v", err)
-	}
-	for _, rel := range []string{filepath.Join("..", "db", "01_schema.sql"), filepath.Join("..", "db", "seeds", "concurrency_k90.sql")} {
-		b, err := os.ReadFile(rel)
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		if _, err := db.Exec(string(b)); err != nil {
-			t.Fatalf("exec %s: %v", rel, err)
-		}
-	}
+	resetWithSQLFiles(t, db,
+		filepath.Join("..", "db", "01_schema.sql"),
+		filepath.Join("..", "db", "seeds", "concurrency_k90.sql"),
+	)
 }
 
 // TestLecture18K90ConcurrencyBothDirections deterministically verifies the Lecture 18
 // schedule on K90 (remaining = 1 portion) for both T1-commit and T1-rollback outcomes.
 func TestLecture18K90ConcurrencyBothDirections(t *testing.T) {
 	db := openTestDB(t)
-	t.Cleanup(func() { resetDemoDB(t, db) })
 
 	runCase := func(t *testing.T, t1ShouldCommit bool) {
 		loadK90Seed(t, db)
