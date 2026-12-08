@@ -1,9 +1,8 @@
--- Deterministic ~100,000 order_line performance dataset for Section 6 Reverse-Index Experiment.
+-- Deterministic ~100,010 order_line performance dataset for Section 6 Reverse-Index Experiment.
 -- Fixed seed: setseed(0.3170).
--- Creates:
---   - 200 ingredient lots + L_RARE (high selectivity, ~0.02%) + L_COMMON (low selectivity, ~40%)
---   - 10,000 kitchen batches (each produced = 10 portions)
---   - 100,000 completed orders & 100,000 order_lines & 100,000 serving rows (10 per batch, exact conservation)
+-- Includes multi-dish orders (OP000001..OP000010 order BOTH M1=1600 and M2=400, total=2000 cents)
+-- where the SAME ingredient lot (L_RARE / L_COMMON) hits BOTH dishes of those orders,
+-- validating that the multi-item API Q2 query deduplicates by order without double-counting totals.
 
 SELECT setseed(0.3170);
 
@@ -15,7 +14,8 @@ INSERT INTO store (id, name) VALUES
     ('S1', 'Perf Canteen');
 
 INSERT INTO menu_item (id, store_id, name, price_cents) VALUES
-    ('M1', 'S1', 'Perf Noodles', 1600);
+    ('M1', 'S1', 'Perf Noodles', 1600),
+    ('M2', 'S1', 'Perf Braised Egg', 400);
 
 INSERT INTO courier (id, name) VALUES
     ('D1', 'Perf Courier');
@@ -29,14 +29,16 @@ VALUES
     ('L_RARE', 'Rare Spice Lot (High Selectivity)', 'RareFarm-01'),
     ('L_COMMON', 'Common Base Oil Lot (Low Selectivity)', 'BulkOil-01');
 
--- 10,000 kitchen batches, each producing 10 portions.
+-- 10,000 kitchen batches for M1 (produced = 10 each) + 1 multi-item batch KM2_01 for M2 (produced = 10).
 INSERT INTO kitchen_batch (id, item_id, produced, cooked_at)
 SELECT 'KB' || lpad(g::text, 5, '0'), 'M1', 10,
        now() - ((10001 - g) || ' seconds')::interval
-FROM generate_series(1, 10000) g;
+FROM generate_series(1, 10000) g
+UNION ALL
+VALUES ('KM2_01', 'M2', 10, now() - interval '10000 seconds');
 
--- Each batch uses 2 regular lots; batches 1..2 use L_RARE (20 orders = 0.02%);
--- batches 1..4000 use L_COMMON (40,000 orders = 40%).
+-- Each M1 batch uses 2 regular lots; batches 1..2 + KM2_01 use L_RARE (20 orders, 30 portions);
+-- batches 1..4000 + KM2_01 use L_COMMON (40,000 orders, 40,010 portions).
 INSERT INTO batch_input (batch_id, lot_id)
 SELECT 'KB' || lpad(g::text, 5, '0'), 'L' || lpad(((g % 200) + 1)::text, 4, '0')
 FROM generate_series(1, 10000) g
@@ -48,21 +50,37 @@ SELECT 'KB' || lpad(g::text, 5, '0'), 'L_RARE'
 FROM generate_series(1, 2) g
 UNION ALL
 SELECT 'KB' || lpad(g::text, 5, '0'), 'L_COMMON'
-FROM generate_series(1, 4000) g;
+FROM generate_series(1, 4000) g
+UNION ALL
+VALUES
+    ('KM2_01', 'L_RARE'),
+    ('KM2_01', 'L_COMMON');
 
--- 100,000 orders, 100,000 order_lines, 100,000 serving rows (10 orders per batch -> exact conservation).
+-- 100,000 completed orders.
 INSERT INTO food_order (id, buyer, store_id, status, courier_id, created_at)
 SELECT 'OP' || lpad(g::text, 6, '0'), 'perf_stu', 'S1', 'completed', 'D1',
        now() - ((100001 - g) || ' seconds')::interval
 FROM generate_series(1, 100000) g;
 
+-- 100,000 order_lines for M1 + 10 second-dish order_lines (M2) on OP000001..OP000010.
 INSERT INTO order_line (order_id, item_id, qty, unit_cents)
 SELECT 'OP' || lpad(g::text, 6, '0'), 'M1', 1, 1600
 FROM generate_series(1, 100000) g;
 
+INSERT INTO order_line (order_id, item_id, qty, unit_cents)
+SELECT 'OP' || lpad(g::text, 6, '0'), 'M2', 1, 400
+FROM generate_series(1, 10) g;
+
+-- Servings: exact conservation (10 per M1 batch, 10 from KM2_01).
 INSERT INTO serving (line_id, batch_id, qty)
 SELECT l.id, 'KB' || lpad((((l.id - 1) / 10) + 1)::text, 5, '0'), 1
-FROM order_line l;
+FROM order_line l
+WHERE l.item_id = 'M1';
+
+INSERT INTO serving (line_id, batch_id, qty)
+SELECT l.id, 'KM2_01', 1
+FROM order_line l
+WHERE l.item_id = 'M2';
 
 -- Conservation & integrity verification (must return 0 violations).
 DO $$
@@ -75,7 +93,7 @@ BEGIN
     IF oversold > 0 THEN
         RAISE EXCEPTION 'Batch conservation violated: % batches oversold', oversold;
     END IF;
-    IF line_count <> 100000 THEN
-        RAISE EXCEPTION 'Expected 100000 order_lines, got %', line_count;
+    IF line_count <> 100010 THEN
+        RAISE EXCEPTION 'Expected 100010 order_lines, got %', line_count;
     END IF;
 END $$;
