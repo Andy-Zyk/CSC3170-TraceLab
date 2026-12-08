@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
@@ -75,6 +76,21 @@ func (a *app) updateProfile(_ http.ResponseWriter, r *http.Request, u user) (any
 	return updated, nil
 }
 
+func (a *app) getStore(_ http.ResponseWriter, r *http.Request, _ user) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	const q = `SELECT id, name FROM store WHERE id = $1`
+	a.traceSQL("GET /api/stores/"+id, q, id)
+	var out struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	e := a.db.QueryRowContext(r.Context(), q, id).Scan(&out.ID, &out.Name)
+	if e == sql.ErrNoRows {
+		return nil, problem{404, "Store not found"}
+	}
+	return out, e
+}
+
 func (a *app) createStore(_ http.ResponseWriter, r *http.Request, _ user) (any, error) {
 	var in struct {
 		ID   string `json:"id"`
@@ -97,6 +113,31 @@ func (a *app) createStore(_ http.ResponseWriter, r *http.Request, _ user) (any, 
 		return nil, e
 	}
 	return in, nil
+}
+
+func (a *app) updateStore(_ http.ResponseWriter, r *http.Request, _ user) (any, error) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var in struct {
+		Name string `json:"name"`
+	}
+	if e := input(r, &in); e != nil {
+		return nil, e
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" {
+		return nil, problem{400, "Store name is required"}
+	}
+	const q = `UPDATE store SET name = $1 WHERE id = $2 RETURNING id, name`
+	a.traceSQL("PATCH /api/stores/"+id, q, in.Name, id)
+	var out struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	e := a.db.QueryRowContext(r.Context(), q, in.Name, id).Scan(&out.ID, &out.Name)
+	if e == sql.ErrNoRows {
+		return nil, problem{404, "Store not found"}
+	}
+	return out, e
 }
 
 func (a *app) deleteStore(_ http.ResponseWriter, r *http.Request, _ user) (any, error) {

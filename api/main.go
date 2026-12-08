@@ -127,7 +127,9 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /api/stores", a.handle("any", func(_ http.ResponseWriter, r *http.Request, _ user) (any, error) {
 		return a.list(r, `SELECT id, name FROM store ORDER BY id`)
 	}))
+	mux.HandleFunc("GET /api/stores/{id}", a.handle("any", a.getStore))
 	mux.HandleFunc("POST /api/stores", a.handle("admin", a.createStore))
+	mux.HandleFunc("PATCH /api/stores/{id}", a.handle("admin", a.updateStore))
 	mux.HandleFunc("DELETE /api/stores/{id}", a.handle("admin", a.deleteStore))
 	mux.HandleFunc("GET /api/couriers", a.handle("admin", func(_ http.ResponseWriter, r *http.Request, _ user) (any, error) {
 		return a.list(r, `SELECT id, name FROM courier ORDER BY id`)
