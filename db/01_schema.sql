@@ -43,7 +43,7 @@ CREATE TABLE order_line (
     item_id text NOT NULL REFERENCES menu_item(id) ON DELETE RESTRICT,
     qty integer NOT NULL CHECK (qty > 0),
     unit_cents integer NOT NULL CHECK (unit_cents >= 0),
-    UNIQUE (order_id)
+    UNIQUE (order_id, item_id)
 );
 
 CREATE TABLE ingredient_lot (
