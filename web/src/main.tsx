@@ -23,6 +23,14 @@ import "./style.css";
 type Run = (work: () => Promise<void>) => void;
 type Theme = "light" | "dark";
 
+function parsePositiveInt(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < 1 || n > 2147483647) return null;
+  return n;
+}
+
 function ThemeIcon({ dark }: { dark: boolean }) {
   return dark ? (
     <svg
@@ -142,6 +150,7 @@ function OrderCard({
   batches,
   action,
   onInspect,
+  onValidationError,
 }: {
   order: Order;
   admin: boolean;
@@ -149,22 +158,37 @@ function OrderCard({
   batches: Batch[];
   action: (path: string, body: unknown, successMsg?: string) => void;
   onInspect: (orderId: string) => void;
+  onValidationError: (msg: string) => void;
 }) {
-  const [lineQtys, setLineQtys] = useState<Record<string, number>>(() =>
-    Object.fromEntries(o.lines.map((l) => [l.item, l.qty])),
+  const savedSignature = o.lines.map((l) => `${l.item}:${l.qty}`).join("|");
+  const lastSavedRef = useRef(savedSignature);
+  const [lineQtys, setLineQtys] = useState<Record<string, string>>(() =>
+    Object.fromEntries(o.lines.map((l) => [l.item, String(l.qty)])),
   );
   const [addItem, setAddItem] = useState("");
   const [courier, setCourier] = useState(o.courier_id ?? "");
+  const lastCourierRef = useRef(o.courier_id ?? "");
   const [allocation, setAllocation] = useState<
     Record<string, Record<string, number>>
   >({});
 
+  // Only resync order draft when THIS order's persisted server lines actually change,
+  // preserving unsaved edits when other orders or the list refresh.
   useEffect(() => {
-    setLineQtys(Object.fromEntries(o.lines.map((l) => [l.item, l.qty])));
-  }, [o.lines]);
+    if (savedSignature !== lastSavedRef.current) {
+      lastSavedRef.current = savedSignature;
+      setLineQtys(
+        Object.fromEntries(o.lines.map((l) => [l.item, String(l.qty)])),
+      );
+    }
+  }, [savedSignature, o.lines]);
 
   useEffect(() => {
-    setCourier(o.courier_id ?? "");
+    const nextCourier = o.courier_id ?? "";
+    if (nextCourier !== lastCourierRef.current) {
+      lastCourierRef.current = nextCourier;
+      setCourier(nextCourier);
+    }
   }, [o.courier_id]);
 
   useEffect(() => {
@@ -177,6 +201,11 @@ function OrderCard({
   const storeDishes = menu.filter((d) => d.store_id === o.store_id);
   const addableDishes = storeDishes.filter((d) => !(d.id in lineQtys));
   const totalBatches = o.lines.reduce((acc, l) => acc + l.sources.length, 0);
+  const draftSignature = Object.entries(lineQtys)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([item, qty]) => `${item}:${qty.trim()}`)
+    .join("|");
+  const hasUnsavedDraft = draftSignature !== savedSignature;
 
   return (
     <article className="card">
@@ -225,9 +254,10 @@ function OrderCard({
                   <input
                     type="number"
                     min="1"
+                    step="1"
                     value={q}
                     onChange={(e) =>
-                      setLineQtys({ ...lineQtys, [itemId]: +e.target.value })
+                      setLineQtys({ ...lineQtys, [itemId]: e.target.value })
                     }
                   />
                 </label>
@@ -266,7 +296,7 @@ function OrderCard({
                 disabled={!addItem}
                 onClick={() => {
                   if (!addItem) return;
-                  setLineQtys({ ...lineQtys, [addItem]: 1 });
+                  setLineQtys({ ...lineQtys, [addItem]: "1" });
                   setAddItem("");
                 }}
               >
@@ -274,25 +304,42 @@ function OrderCard({
               </button>
             </div>
           )}
-          <div>
+          <div className="controls">
             <button
               type="button"
               className="primary"
-              onClick={() =>
-                send(
-                  "edit",
-                  {
-                    items: Object.entries(lineQtys).map(([item, qty]) => ({
-                      item,
-                      qty,
-                    })),
-                  },
-                  `Order ${o.id} updated`,
-                )
-              }
+              onClick={() => {
+                const items: { item: string; qty: number }[] = [];
+                for (const [item, raw] of Object.entries(lineQtys)) {
+                  const parsed = parsePositiveInt(raw);
+                  if (parsed === null) {
+                    onValidationError(
+                      `Quantity for ${item} must be a positive integer (1, 2, 3, ...)`,
+                    );
+                    return;
+                  }
+                  items.push({ item, qty: parsed });
+                }
+                send("edit", { items }, `Order ${o.id} updated`);
+              }}
             >
               Save Order Changes
             </button>
+            {hasUnsavedDraft && (
+              <button
+                type="button"
+                className="subtle"
+                onClick={() =>
+                  setLineQtys(
+                    Object.fromEntries(
+                      o.lines.map((l) => [l.item, String(l.qty)]),
+                    ),
+                  )
+                }
+              >
+                Reset Draft
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -572,6 +619,7 @@ function AdminDirectory({
   stores,
   couriers,
   onAddStore,
+  onRenameStore,
   onDeleteStore,
   onAddCourier,
   onDeleteCourier,
@@ -579,12 +627,15 @@ function AdminDirectory({
   stores: Store[];
   couriers: Courier[];
   onAddStore: (id: string, name: string) => Promise<boolean>;
+  onRenameStore: (id: string, name: string) => Promise<boolean>;
   onDeleteStore: (id: string) => void;
   onAddCourier: (id: string, name: string) => Promise<boolean>;
   onDeleteCourier: (id: string) => void;
 }) {
   const [storeId, setStoreId] = useState(""),
     [storeName, setStoreName] = useState("");
+  const [editingStoreId, setEditingStoreId] = useState<string | null>(null);
+  const [editingStoreName, setEditingStoreName] = useState("");
   const [courierId, setCourierId] = useState(""),
     [courierName, setCourierName] = useState("");
 
@@ -594,8 +645,9 @@ function AdminDirectory({
         <div>
           <h2>Manage Stores &amp; Couriers</h2>
           <p className="section-hint">
-            Add or remove temporary stores and couriers. Records referenced by
-            existing orders or menu items are protected by database constraints.
+            Add, rename, or remove temporary stores and couriers. Records
+            referenced by existing orders or menu items are protected by
+            database constraints.
           </p>
         </div>
       </div>
@@ -615,7 +667,7 @@ function AdminDirectory({
             <input
               required
               aria-label="New store ID"
-              placeholder="Store ID (e.g. S99)"
+              placeholder="Store ID (e.g. S_TMP)"
               value={storeId}
               onChange={(e) => setStoreId(e.target.value)}
             />
@@ -631,16 +683,69 @@ function AdminDirectory({
           <ul className="dir-list">
             {stores.map((s) => (
               <li key={s.id}>
-                <span>
-                  <code>{s.id}</code> · {s.name}
-                </span>
-                <button
-                  type="button"
-                  className="subtle"
-                  onClick={() => onDeleteStore(s.id)}
-                >
-                  Delete
-                </button>
+                {editingStoreId === s.id ? (
+                  <form
+                    className="controls"
+                    style={{ width: "100%", justifyContent: "space-between" }}
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (
+                        await onRenameStore(s.id, editingStoreName.trim())
+                      ) {
+                        setEditingStoreId(null);
+                        setEditingStoreName("");
+                      }
+                    }}
+                  >
+                    <span className="controls">
+                      <code>{s.id}</code>
+                      <input
+                        required
+                        aria-label={`Rename store ${s.id}`}
+                        value={editingStoreName}
+                        onChange={(e) => setEditingStoreName(e.target.value)}
+                      />
+                    </span>
+                    <span className="controls">
+                      <button className="primary">Save</button>
+                      <button
+                        type="button"
+                        className="subtle"
+                        onClick={() => {
+                          setEditingStoreId(null);
+                          setEditingStoreName("");
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  </form>
+                ) : (
+                  <>
+                    <span>
+                      <code>{s.id}</code> · {s.name}
+                    </span>
+                    <span className="controls">
+                      <button
+                        type="button"
+                        className="subtle"
+                        onClick={() => {
+                          setEditingStoreId(s.id);
+                          setEditingStoreName(s.name);
+                        }}
+                      >
+                        Rename
+                      </button>
+                      <button
+                        type="button"
+                        className="subtle"
+                        onClick={() => onDeleteStore(s.id)}
+                      >
+                        Delete
+                      </button>
+                    </span>
+                  </>
+                )}
               </li>
             ))}
           </ul>
@@ -948,8 +1053,8 @@ function App() {
     [batches, setBatches] = useState<Batch[]>([]),
     [stores, setStores] = useState<Store[]>([]),
     [couriers, setCouriers] = useState<Courier[]>([]);
-  const [menuQty, setMenuQty] = useState<Record<string, number>>({});
-  const [cart, setCart] = useState<Record<string, number>>({});
+  const [menuQty, setMenuQty] = useState<Record<string, string>>({});
+  const [cart, setCart] = useState<Record<string, string>>({});
 
   const [adminTab, setAdminTab] = useState<"orders" | "trace" | "directory">(
     "orders",
@@ -960,6 +1065,7 @@ function App() {
     lot: string;
     hits: Hit[];
   } | null>(null);
+  const [refreshError, setRefreshError] = useState("");
   const [notice, setNotice] = useState(""),
     [isError, setIsError] = useState(false),
     [busy, setBusy] = useState(false),
@@ -985,6 +1091,18 @@ function App() {
     setBatches(b);
     setStores(s);
     setCouriers(c);
+    setRefreshError("");
+  }
+
+  async function tryRefresh(u: User, prefix: string): Promise<boolean> {
+    try {
+      await refresh(u);
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed to load latest data";
+      setRefreshError(`${prefix}: ${msg}`);
+      return false;
+    }
   }
 
   const run: Run = async (work) => {
@@ -1005,12 +1123,16 @@ function App() {
     let active = true;
     api<User>("me")
       .then(async (u) => {
-        if (active) {
-          setUser(u);
-          await refresh(u);
-        }
+        if (!active) return;
+        setUser(u);
+        await tryRefresh(
+          u,
+          "Session restored, but loading workspace data failed",
+        );
       })
-      .catch(() => {});
+      .catch(() => {
+        // Not logged in (401); stay on sign-in screen.
+      });
     return () => {
       active = false;
     };
@@ -1018,13 +1140,25 @@ function App() {
 
   function action(path: string, body: unknown, successMsg?: string) {
     run(async () => {
+      // Step 1: Execute mutation first; only its own error aborts without a receipt.
       const res = await api<{ id?: string }>(path, body);
-      await refresh(user!);
+      const receipt = res.id
+        ? "Order " + res.id + " placed successfully"
+        : (successMsg ?? "Order updated");
+      setIsError(false);
+      setNotice(receipt);
+
+      // Step 2: Refresh workspace independently so a refresh error never hides the order ID receipt.
+      const refreshPrefix = res.id
+        ? `Order ${res.id} was created, but refreshing the order list failed`
+        : "Update succeeded, but refreshing the workspace failed";
+      await tryRefresh(user!, refreshPrefix);
+
       if (selectedOrder) {
         const updated = await api<Order>("orders/" + selectedOrder.id).catch(
           () => null,
         );
-        setSelectedOrder(updated);
+        if (updated) setSelectedOrder(updated);
       }
       if (user?.role === "admin" && traceResult) {
         const hits = await api<Hit[]>(
@@ -1032,11 +1166,6 @@ function App() {
         ).catch(() => null);
         if (hits) setTraceResult({ lot: traceResult.lot, hits });
       }
-      setNotice(
-        res.id
-          ? "Order " + res.id + " placed successfully"
-          : (successMsg ?? "Order updated"),
-      );
     });
   }
 
@@ -1058,29 +1187,45 @@ function App() {
     });
   }
 
-  function addToCart(dish: Dish, qty: number) {
-    const count = Math.max(1, Number.isFinite(qty) ? Math.floor(qty) : 1);
+  function showValidationError(msg: string) {
+    setIsError(true);
+    setNotice(msg);
+  }
+
+  function addToCart(dish: Dish, rawQty: string) {
+    const count = parsePositiveInt(rawQty);
+    if (count === null) {
+      showValidationError(
+        "Quantity must be a positive integer (1, 2, 3, ...)",
+      );
+      return;
+    }
     const existingIds = Object.keys(cart);
     if (existingIds.length > 0) {
       const firstDish = menu.find((d) => d.id === existingIds[0]);
       if (firstDish && firstDish.store_id !== dish.store_id) {
-        setIsError(true);
-        setNotice(
+        showValidationError(
           `Your cart contains items from ${firstDish.store} (${firstDish.store_id}). Clear the cart before ordering from ${dish.store} (${dish.store_id}).`,
         );
         return;
       }
     }
+    const prevCount = parsePositiveInt(cart[dish.id] ?? "") ?? 0;
     setIsError(false);
-    setCart({ ...cart, [dish.id]: (cart[dish.id] ?? 0) + count });
+    setCart({ ...cart, [dish.id]: String(prevCount + count) });
     setNotice(`Added ${count} × ${dish.name} to cart`);
   }
 
   const cartEntries = Object.entries(cart)
-    .map(([id, qty]) => ({ dish: menu.find((d) => d.id === id)!, qty }))
+    .map(([id, rawQty]) => ({
+      dish: menu.find((d) => d.id === id)!,
+      rawQty,
+      parsedQty: parsePositiveInt(rawQty),
+    }))
     .filter((e) => e.dish);
+  const cartHasInvalidQty = cartEntries.some((e) => e.parsedQty === null);
   const cartTotal = cartEntries.reduce(
-    (sum, e) => sum + e.dish.price_cents * Math.max(0, e.qty),
+    (sum, e) => sum + e.dish.price_cents * (e.parsedQty ?? 0),
     0,
   );
 
@@ -1134,6 +1279,7 @@ function App() {
                       await api("logout", {});
                       setUser(null);
                       setShowProfile(false);
+                      setRefreshError("");
                       setCart({});
                       setSelectedOrder(null);
                       setTraceResult(null);
@@ -1374,6 +1520,22 @@ function App() {
                 )}
               </div>
 
+              {refreshError && (
+                <div className="alert-banner" role="alert">
+                  <span>{refreshError}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      run(async () => {
+                        await tryRefresh(user!, "Refreshing workspace failed");
+                      })
+                    }
+                  >
+                    Retry Refresh
+                  </button>
+                </div>
+              )}
+
               {admin && adminTab === "trace" ? (
                 <TracePanel
                   lot={traceLot}
@@ -1390,9 +1552,29 @@ function App() {
                     let ok = false;
                     await run(async () => {
                       await api("stores", { id, name }, "POST");
-                      await refresh(user!);
                       setNotice(`Created store ${id}`);
                       ok = true;
+                      await tryRefresh(
+                        user!,
+                        `Store ${id} created, but refreshing stores failed`,
+                      );
+                    });
+                    return ok;
+                  }}
+                  onRenameStore={async (id, name) => {
+                    let ok = false;
+                    await run(async () => {
+                      await api(
+                        "stores/" + encodeURIComponent(id),
+                        { name },
+                        "PATCH",
+                      );
+                      setNotice(`Renamed store ${id} to ${name}`);
+                      ok = true;
+                      await tryRefresh(
+                        user!,
+                        `Store ${id} renamed, but refreshing stores failed`,
+                      );
                     });
                     return ok;
                   }}
@@ -1403,17 +1585,23 @@ function App() {
                         undefined,
                         "DELETE",
                       );
-                      await refresh(user!);
                       setNotice(`Deleted store ${id}`);
+                      await tryRefresh(
+                        user!,
+                        `Store ${id} deleted, but refreshing stores failed`,
+                      );
                     })
                   }
                   onAddCourier={async (id, name) => {
                     let ok = false;
                     await run(async () => {
                       await api("couriers", { id, name }, "POST");
-                      await refresh(user!);
                       setNotice(`Created courier ${id}`);
                       ok = true;
+                      await tryRefresh(
+                        user!,
+                        `Courier ${id} created, but refreshing couriers failed`,
+                      );
                     });
                     return ok;
                   }}
@@ -1424,8 +1612,11 @@ function App() {
                         undefined,
                         "DELETE",
                       );
-                      await refresh(user!);
                       setNotice(`Deleted courier ${id}`);
+                      await tryRefresh(
+                        user!,
+                        `Courier ${id} deleted, but refreshing couriers failed`,
+                      );
                     })
                   }
                 />
@@ -1444,12 +1635,10 @@ function App() {
                       </div>
                       <div className="grid">
                         {menu.map((m) => {
-                          const q = menuQty[m.id] ?? 1;
-                          const safeQty = Math.max(
-                            0,
-                            Number.isFinite(q) ? q : 0,
-                          );
-                          const lineTotal = safeQty * m.price_cents;
+                          const rawQty = menuQty[m.id] ?? "1";
+                          const parsedQty = parsePositiveInt(rawQty);
+                          const lineTotal =
+                            parsedQty !== null ? parsedQty * m.price_cents : 0;
                           return (
                             <article key={m.id} className="card">
                               <div className="card-head">
@@ -1480,18 +1669,25 @@ function App() {
                                   <input
                                     type="number"
                                     min="1"
-                                    value={q}
+                                    step="1"
+                                    value={rawQty}
                                     onChange={(e) =>
                                       setMenuQty({
                                         ...menuQty,
-                                        [m.id]: +e.target.value,
+                                        [m.id]: e.target.value,
                                       })
                                     }
                                   />
                                 </label>
                                 <span className="price-calc">
-                                  {safeQty} × {money(m.price_cents)} ={" "}
-                                  <strong>{money(lineTotal)}</strong>
+                                  {parsedQty !== null ? (
+                                    <>
+                                      {parsedQty} × {money(m.price_cents)} ={" "}
+                                      <strong>{money(lineTotal)}</strong>
+                                    </>
+                                  ) : (
+                                    "Enter a positive whole number"
+                                  )}
                                 </span>
                               </div>
 
@@ -1499,20 +1695,28 @@ function App() {
                                 <button
                                   type="button"
                                   className="subtle"
-                                  onClick={() => addToCart(m, q)}
+                                  onClick={() => addToCart(m, rawQty)}
                                 >
                                   Add to Cart
                                 </button>
                                 <button
                                   type="button"
                                   className="primary"
-                                  onClick={() =>
+                                  onClick={() => {
+                                    if (parsedQty === null) {
+                                      showValidationError(
+                                        "Quantity must be a positive integer (1, 2, 3, ...)",
+                                      );
+                                      return;
+                                    }
                                     action("orders", {
-                                      items: [{ item: m.id, qty: q }],
-                                    })
-                                  }
+                                      items: [{ item: m.id, qty: parsedQty }],
+                                    });
+                                  }}
                                 >
-                                  Order Now ({money(lineTotal)})
+                                  {parsedQty !== null
+                                    ? `Order Now (${money(lineTotal)})`
+                                    : "Order Now"}
                                 </button>
                               </div>
                             </article>
@@ -1542,9 +1746,11 @@ function App() {
                           </div>
 
                           <div className="cart-body">
-                            {cartEntries.map(({ dish, qty }) => {
+                            {cartEntries.map(({ dish, rawQty, parsedQty }) => {
                               const subtotal =
-                                Math.max(0, qty) * dish.price_cents;
+                                parsedQty !== null
+                                  ? parsedQty * dish.price_cents
+                                  : 0;
                               return (
                                 <div key={dish.id} className="cart-item">
                                   <div>
@@ -1556,14 +1762,24 @@ function App() {
                                       className="meta-line"
                                       style={{ marginTop: "0.25rem" }}
                                     >
-                                      <span>
-                                        {Math.max(0, qty)} ×{" "}
-                                        {money(dish.price_cents)}
-                                      </span>
-                                      <span>=</span>
-                                      <strong style={{ color: "var(--text)" }}>
-                                        {money(subtotal)}
-                                      </strong>
+                                      {parsedQty !== null ? (
+                                        <>
+                                          <span>
+                                            {parsedQty} ×{" "}
+                                            {money(dish.price_cents)}
+                                          </span>
+                                          <span>=</span>
+                                          <strong
+                                            style={{ color: "var(--text)" }}
+                                          >
+                                            {money(subtotal)}
+                                          </strong>
+                                        </>
+                                      ) : (
+                                        <span>
+                                          Enter a positive whole number
+                                        </span>
+                                      )}
                                     </div>
                                   </div>
                                   <div className="controls">
@@ -1572,11 +1788,12 @@ function App() {
                                       <input
                                         type="number"
                                         min="1"
-                                        value={qty}
+                                        step="1"
+                                        value={rawQty}
                                         onChange={(e) =>
                                           setCart({
                                             ...cart,
-                                            [dish.id]: +e.target.value,
+                                            [dish.id]: e.target.value,
                                           })
                                         }
                                       />
@@ -1604,35 +1821,56 @@ function App() {
                                 Order Total
                               </span>
                               <span className="cart-total-amount">
-                                {money(cartTotal)}
+                                {cartHasInvalidQty
+                                  ? "Fix invalid quantity"
+                                  : money(cartTotal)}
                               </span>
                             </div>
                             <button
                               type="button"
                               className="primary"
                               onClick={() => {
-                                const items = cartEntries.map((e) => ({
-                                  item: e.dish.id,
-                                  qty: e.qty,
-                                }));
+                                const items: { item: string; qty: number }[] =
+                                  [];
+                                for (const e of cartEntries) {
+                                  if (e.parsedQty === null) {
+                                    showValidationError(
+                                      `Quantity for ${e.dish.name} must be a positive integer (1, 2, 3, ...)`,
+                                    );
+                                    return;
+                                  }
+                                  items.push({
+                                    item: e.dish.id,
+                                    qty: e.parsedQty,
+                                  });
+                                }
                                 run(async () => {
                                   const res = await api<{ id?: string }>(
                                     "orders",
                                     { items },
                                   );
                                   setCart({});
-                                  await refresh(user!);
+                                  const orderId = res.id ?? "";
+                                  setIsError(false);
                                   setNotice(
-                                    res.id
+                                    orderId
                                       ? "Order " +
-                                          res.id +
+                                          orderId +
                                           " placed successfully"
                                       : "Order placed successfully",
+                                  );
+                                  await tryRefresh(
+                                    user!,
+                                    orderId
+                                      ? `Order ${orderId} was created, but refreshing the order list failed`
+                                      : "Order was created, but refreshing the order list failed",
                                   );
                                 });
                               }}
                             >
-                              Place Order ({money(cartTotal)})
+                              {cartHasInvalidQty
+                                ? "Place Order"
+                                : `Place Order (${money(cartTotal)})`}
                             </button>
                           </div>
                         </div>
@@ -1688,6 +1926,7 @@ function App() {
                             batches={batches}
                             action={action}
                             onInspect={inspectOrder}
+                            onValidationError={showValidationError}
                           />
                         ))}
                       </div>

@@ -860,6 +860,21 @@ input[type="number"] {
 }
 
 /* Toast Notification */
+.alert-banner {
+  margin-bottom: 1.25rem;
+  padding: 0.85rem 1.1rem;
+  border-radius: 10px;
+  background: var(--pending-bg);
+  color: var(--pending-text);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  font-size: 0.86rem;
+}
+
 .toast {
   position: fixed;
   bottom: 1.25rem;

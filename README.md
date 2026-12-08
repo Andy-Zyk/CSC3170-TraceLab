@@ -64,9 +64,19 @@ Three independent resettable datasets are included (`demo` official Test Set, `e
   make reset-k90
   ```
 
+## Upgrading an Existing Prototype Database Volume
+
+If you are upgrading an existing PostgreSQL data volume created by the initial single-item prototype (which had `UNIQUE(order_id)` on `order_line`) and want to keep existing accounts and orders, apply the idempotent migration script:
+
+```powershell
+Get-Content db\migrations\001_multi_item_order_line.sql -Raw | docker compose exec -T db psql -v ON_ERROR_STOP=1 -U tracelab -d tracelab
+```
+
 ## Running Automated Tests & Database Experiments
 
-With PostgreSQL running (`docker compose up -d --wait`), run all **7 Go integration & concurrency test suites** (covers official 13-step Test Set, RBAC/isolation/validation boundaries, multi-item cart/edit/dispatch & price snapshots, student registration & profile updates, admin store/courier CRUD with `RESTRICT`, HTTP concurrent dispatch, and deterministic Lecture 18 `K90` two-direction concurrency):
+Both `go test` and `scripts\run-index-exp.ps1` create and clean up **isolated temporary PostgreSQL databases** (`tracelab_test_*` and `tracelab_perf_exp`), so running them **never modifies or wipes** your live `tracelab` application database.
+
+With PostgreSQL running (`docker compose up -d --wait`), run all **9 Go integration & concurrency test suites** (official 13-step Test Set, full Example Set `F01–F25` + `F-E1–F-E4`, RBAC/isolation/validation boundaries, multi-item cart/edit/dispatch & price snapshots, student registration & profile updates, admin store create/rename/view/delete & courier CRUD with `RESTRICT`, prototype-to-multi-item non-destructive migration, HTTP concurrent dispatch, and deterministic Lecture 18 `K90` two-direction concurrency):
 
 ```sh
 cd api
@@ -75,7 +85,7 @@ go test -v -count=1 ./...
 
 To print parameterized SQL statements during testing or live demo, set `TRACELAB_LOG_SQL=1`.
 
-To reproduce the **Section 6 Reverse-Index `EXPLAIN (ANALYZE, BUFFERS)` Experiment** on the deterministic 100,000-row `perf` dataset:
+To reproduce the **Section 6 Reverse-Index `EXPLAIN (ANALYZE, BUFFERS)` Experiment** on the deterministic 100,010-row multi-item `perf` dataset using the exact multi-item Q2 API SQL:
 
 ```powershell
 .\scripts\run-index-exp.ps1
