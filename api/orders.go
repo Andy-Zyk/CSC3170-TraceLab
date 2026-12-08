@@ -127,10 +127,12 @@ func (a *app) create(_ http.ResponseWriter, r *http.Request, u user) (any, error
 
 	var storeID string
 	prices := make(map[string]int, len(itemIDs))
+	const lookupItemSQL = `SELECT store_id, price_cents FROM menu_item WHERE id = $1`
 	for _, itemID := range itemIDs {
+		a.traceSQL("POST /api/orders lookup price", lookupItemSQL, itemID)
 		var sID string
 		var price int
-		e = tx.QueryRow(`SELECT store_id, price_cents FROM menu_item WHERE id = $1`, itemID).Scan(&sID, &price)
+		e = tx.QueryRow(lookupItemSQL, itemID).Scan(&sID, &price)
 		if e == sql.ErrNoRows {
 			return nil, problem{404, "Menu item not found: " + itemID}
 		}

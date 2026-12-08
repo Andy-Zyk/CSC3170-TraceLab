@@ -35,10 +35,6 @@ func TestPrototypeToMultiItemMigration(t *testing.T) {
 	if _, err := db.Exec(string(seedBytes)); err != nil {
 		t.Fatalf("exec seed: %v", err)
 	}
-	// Add a second dish at S11 so multi-item orders can be tested.
-	if _, err := db.Exec(`INSERT INTO menu_item (id, store_id, name, price_cents) VALUES ('M13', 'S11', 'Braised Egg', 400)`); err != nil {
-		t.Fatalf("insert M13: %v", err)
-	}
 
 	a := &app{db: db}
 	srv := httptest.NewServer(a.routes())

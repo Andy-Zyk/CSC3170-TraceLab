@@ -412,7 +412,7 @@ func TestRBACAndValidationBoundaries(t *testing.T) {
 	}
 
 	// Multi-lot batch non-double-counting check on O501 (add a second lot to K30).
-	if _, err := db.Exec(`INSERT INTO ingredient_lot(id, name, supplier_label) VALUES ('L20', 'Broth', 'TestLot-20'); INSERT INTO batch_input(batch_id, lot_id) VALUES ('K30', 'L20');`); err != nil {
+	if _, err := db.Exec(`INSERT INTO ingredient_lot(id, name, supplier_label) VALUES ('L22', 'Broth', 'TestLot-22'); INSERT INTO batch_input(batch_id, lot_id) VALUES ('K30', 'L22');`); err != nil {
 		t.Fatalf("add second lot to K30: %v", err)
 	}
 	var o501 testOrder
@@ -428,16 +428,7 @@ func TestMultiItemOrderEditAndDispatch(t *testing.T) {
 	db := openTestDB(t)
 	resetDemoDB(t, db)
 
-	// Add a second dish M13 at S11 + its own batch K34 / lot L21.
-	if _, err := db.Exec(`
-		INSERT INTO menu_item (id, store_id, name, price_cents) VALUES ('M13', 'S11', 'Braised Egg', 400);
-		INSERT INTO ingredient_lot (id, name, supplier_label) VALUES ('L21', 'Free-Range Eggs', 'EggFarm Lot-21');
-		INSERT INTO kitchen_batch (id, item_id, produced) VALUES ('K34', 'M13', 5);
-		INSERT INTO batch_input (batch_id, lot_id) VALUES ('K34', 'L21');
-	`); err != nil {
-		t.Fatalf("seed M13: %v", err)
-	}
-
+	// M13 (Braised Egg, 400 cents) at S11 and its batch K34 / lot L20 are seeded in 02_seed.sql.
 	a := &app{db: db}
 	srv := httptest.NewServer(a.routes())
 	defer srv.Close()
