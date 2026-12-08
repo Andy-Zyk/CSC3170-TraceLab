@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 
 	_ "github.com/lib/pq"
@@ -22,6 +23,14 @@ type user struct {
 type app struct {
 	db       *sql.DB
 	sessions sync.Map
+	logSQL   bool
+}
+
+func (a *app) traceSQL(label, query string, args ...any) {
+	if !a.logSQL {
+		return
+	}
+	log.Printf("[SQL %s] %s | args=%v", label, strings.Join(strings.Fields(query), " "), args)
 }
 type problem struct {
 	status  int
@@ -44,9 +53,9 @@ func (a *app) handle(role string, f route) http.HandlerFunc {
 		var err error
 		switch {
 		case role != "" && u.ID == "":
-			err = problem{401, "请先登录"}
+			err = problem{401, "Please log in first"}
 		case role != "" && role != "any" && role != u.Role:
-			err = problem{403, "当前角色无权操作"}
+			err = problem{403, "Insufficient permissions for this action"}
 		default:
 			value, err = f(w, r, u)
 		}
@@ -56,7 +65,7 @@ func (a *app) handle(role string, f route) http.HandlerFunc {
 			var p problem
 			if !errors.As(err, &p) {
 				log.Printf("%s: %v", r.URL.Path, err)
-				p = problem{500, "数据库操作失败"}
+				p = problem{500, "Database operation failed"}
 			}
 			w.WriteHeader(p.status)
 			value = map[string]string{"error": p.message}
@@ -66,7 +75,7 @@ func (a *app) handle(role string, f route) http.HandlerFunc {
 }
 func input(r *http.Request, v any) error {
 	if json.NewDecoder(r.Body).Decode(v) != nil {
-		return problem{400, "请求格式无效"}
+		return problem{400, "Invalid request payload"}
 	}
 	return nil
 }
@@ -78,7 +87,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request, _ user) (any, error)
 	var u user
 	e := a.db.QueryRowContext(r.Context(), `SELECT username,display_name,role FROM account WHERE username=$1 AND password_hash=crypt($2,password_hash)`, in.Username, in.Password).Scan(&u.ID, &u.Name, &u.Role)
 	if e == sql.ErrNoRows {
-		return nil, problem{401, "账号或密码错误"}
+		return nil, problem{401, "Invalid username or password"}
 	}
 	if e != nil {
 		return nil, e
@@ -96,14 +105,42 @@ func (a *app) login(w http.ResponseWriter, r *http.Request, _ user) (any, error)
 	return u, nil
 }
 func (a *app) list(r *http.Request, q string, args ...any) (any, error) {
+	a.traceSQL(r.Method+" "+r.URL.Path, q, args...)
 	var result json.RawMessage
 	e := a.db.QueryRowContext(r.Context(), "SELECT COALESCE(json_agg(rows),'[]') FROM ("+q+") rows", args...).Scan(&result)
 	return result, e
 }
+func (a *app) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/login", a.handle("", a.login))
+	mux.HandleFunc("GET /api/me", a.handle("any", func(_ http.ResponseWriter, _ *http.Request, u user) (any, error) { return u, nil }))
+	mux.HandleFunc("POST /api/logout", a.handle("any", func(w http.ResponseWriter, r *http.Request, u user) (any, error) {
+		if c, err := r.Cookie("tracelab"); err == nil {
+			a.sessions.Delete(c.Value)
+		}
+		http.SetCookie(w, &http.Cookie{Name: "tracelab", Path: "/", MaxAge: -1})
+		return true, nil
+	}))
+	mux.HandleFunc("GET /api/menu", a.handle("any", func(_ http.ResponseWriter, r *http.Request, u user) (any, error) {
+		return a.list(r, `SELECT i.id,i.store_id,i.name,i.price_cents,s.name AS store FROM menu_item i JOIN store s ON s.id=i.store_id ORDER BY i.id`)
+	}))
+	mux.HandleFunc("GET /api/orders", a.handle("any", a.orders))
+	mux.HandleFunc("GET /api/orders/{id}", a.handle("any", a.orderDetail))
+	mux.HandleFunc("POST /api/orders", a.handle("student", a.create))
+	mux.HandleFunc("POST /api/orders/{id}/edit", a.handle("student", a.change))
+	mux.HandleFunc("POST /api/orders/{id}/receive", a.handle("student", a.change))
+	mux.HandleFunc("POST /api/orders/{id}/assign", a.handle("admin", a.change))
+	mux.HandleFunc("POST /api/orders/{id}/dispatch", a.handle("admin", a.dispatch))
+	mux.HandleFunc("GET /api/batches", a.handle("admin", func(_ http.ResponseWriter, r *http.Request, u user) (any, error) {
+		return a.list(r, `SELECT id,item_id,remaining FROM available_batch WHERE remaining>0 ORDER BY cooked_at,id`)
+	}))
+	mux.HandleFunc("GET /api/trace/{lot}", a.handle("admin", a.trace))
+	return mux
+}
 func main() {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		dsn = "postgres://tracelab:local_tracelab@127.0.0.1:55432/tracelab?sslmode=disable"
+		dsn = "postgres://tracelab:local_tracelab@127.0.0.1:15432/tracelab?sslmode=disable"
 	}
 	db, e := sql.Open("postgres", dsn)
 	if e != nil {
@@ -113,33 +150,11 @@ func main() {
 	if e = db.Ping(); e != nil {
 		log.Fatal(e)
 	}
-	a := &app{db: db}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/login", a.handle("", a.login))
-	mux.HandleFunc("GET /api/me", a.handle("any", func(_ http.ResponseWriter, _ *http.Request, u user) (any, error) { return u, nil }))
-	mux.HandleFunc("POST /api/logout", a.handle("any", func(w http.ResponseWriter, r *http.Request, u user) (any, error) {
-		c, _ := r.Cookie("tracelab")
-		a.sessions.Delete(c.Value)
-		http.SetCookie(w, &http.Cookie{Name: "tracelab", Path: "/", MaxAge: -1})
-		return true, nil
-	}))
-	mux.HandleFunc("GET /api/menu", a.handle("any", func(_ http.ResponseWriter, r *http.Request, u user) (any, error) {
-		return a.list(r, `SELECT i.id,i.name,i.price_cents,s.name AS store FROM menu_item i JOIN store s ON s.id=i.store_id ORDER BY i.id`)
-	}))
-	mux.HandleFunc("GET /api/orders", a.handle("any", a.orders))
-	mux.HandleFunc("POST /api/orders", a.handle("student", a.create))
-	mux.HandleFunc("POST /api/orders/{id}/edit", a.handle("student", a.change))
-	mux.HandleFunc("POST /api/orders/{id}/receive", a.handle("student", a.change))
-	mux.HandleFunc("POST /api/orders/{id}/assign", a.handle("admin", a.change))
-	mux.HandleFunc("POST /api/orders/{id}/dispatch", a.handle("admin", a.dispatch))
-	mux.HandleFunc("GET /api/batches", a.handle("admin", func(_ http.ResponseWriter, r *http.Request, u user) (any, error) {
-		return a.list(r, `SELECT * FROM available_batch WHERE remaining>0 ORDER BY id`)
-	}))
-	mux.HandleFunc("GET /api/trace/{lot}", a.handle("admin", a.trace))
+	a := &app{db: db, logSQL: os.Getenv("TRACELAB_LOG_SQL") == "1"}
 	addr := os.Getenv("API_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:8081"
 	}
-	log.Printf("TraceLab API %s", addr)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	log.Printf("TraceLab API %s (sql_log=%v)", addr, a.logSQL)
+	log.Fatal(http.ListenAndServe(addr, a.routes()))
 }
