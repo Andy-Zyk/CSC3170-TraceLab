@@ -155,8 +155,57 @@ aside {
   color: white;
   padding: 0.6rem 1rem;
   border-radius: 10px;
+  z-index: 20;
+}
+aside.error-toast {
+  background: #8c2d2d;
 }
 aside button {
   margin-left: 1rem;
   color: #234;
+}
+.muted-btn {
+  border-style: dashed;
+  color: #526458;
+}
+.detail-row {
+  margin-top: 0.7rem;
+}
+.link-chip {
+  padding: 0.1rem 0.45rem;
+  font-size: 0.85rem;
+  margin-right: 0.35rem;
+  background: #edf3ec;
+}
+.lot-tag {
+  margin-right: 0.35rem;
+}
+.detail-panel,
+.trace-box {
+  background: #fffef8;
+  border: 1px solid #cad1c6;
+  border-radius: 14px;
+  padding: 1.25rem;
+  margin-top: 1rem;
+}
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.4rem 1.2rem;
+}
+.detail-grid p {
+  margin: 0.25rem 0;
+}
+.detail-sources {
+  margin-top: 0.85rem;
+  border-top: 1px solid #e1e6dc;
+  padding-top: 0.7rem;
+}
+.trace-hit {
+  border-top: 1px solid #e1e6dc;
+  padding-top: 0.65rem;
+  margin-top: 0.65rem;
+}
+.trace-hit p {
+  margin: 0.35rem 0 0;
 }

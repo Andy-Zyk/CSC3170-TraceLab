@@ -1,6 +1,7 @@
 export type User = { id: string; name: string; role: "student" | "admin" };
 export type Dish = {
   id: string;
+  store_id: string;
   name: string;
   store: string;
   price_cents: number;
@@ -8,17 +9,25 @@ export type Dish = {
 export type Batch = { id: string; item_id: string; remaining: number };
 export type Order = {
   id: string;
+  buyer: string;
   dish: string;
   item: string;
+  store_id: string;
   store: string;
   qty: number;
+  unit_cents: number;
   total_cents: number;
   status: "pending" | "delivery" | "completed";
   courier_id: string | null;
+  courier_name: string | null;
+  created_at: string;
   sources: { batch: string; qty: number; lots: string[] }[];
 };
 export type Hit = {
   order_id: string;
+  status: "pending" | "delivery" | "completed";
+  dish: string;
+  total_cents: number;
   portions: number;
   paths: { batch: string; qty: number }[];
 };
@@ -33,13 +42,28 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
           body: JSON.stringify(body),
         },
   );
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error);
-  return data;
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(
+      response.ok
+        ? "Invalid server response"
+        : `Request failed (HTTP ${response.status})`,
+    );
+  }
+  if (!response.ok) {
+    const msg =
+      typeof data === "object" && data !== null && "error" in data
+        ? String((data as { error: unknown }).error)
+        : `Request failed (HTTP ${response.status})`;
+    throw new Error(msg);
+  }
+  return data as T;
 }
-export const money = (cents: number) => "¥" + (cents / 100).toFixed(2);
+export const money = (cents: number) => "CNY " + (cents / 100).toFixed(2);
 export const states = {
-  pending: "待配送",
-  delivery: "配送中",
-  completed: "已完成",
+  pending: "Awaiting dispatch",
+  delivery: "In delivery",
+  completed: "Completed",
 };
