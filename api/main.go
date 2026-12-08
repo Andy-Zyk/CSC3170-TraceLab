@@ -31,7 +31,15 @@ func (a *app) traceSQL(label, query string, args ...any) {
 	if !a.logSQL {
 		return
 	}
-	log.Printf("[SQL %s] %s | args=%v", label, strings.Join(strings.Fields(query), " "), args)
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(query), "\n") {
+		trimmed := strings.TrimRight(line, " \t\r")
+		if trimmed == "" {
+			continue
+		}
+		lines = append(lines, "  "+strings.TrimLeft(trimmed, " \t"))
+	}
+	log.Printf("\n── [SQL %s] args=%v ──\n%s\n", label, args, strings.Join(lines, "\n"))
 }
 type problem struct {
 	status  int
