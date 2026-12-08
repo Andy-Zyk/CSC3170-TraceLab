@@ -4,18 +4,31 @@ CSC3170 校园点餐与食材批次追溯原型。例如：学生下单两份时
 
 ## 启动
 
-需要 Docker Compose v2、Go 1.22+、Node.js 22.12+、npm 和 `make`。在仓库根目录运行：
+需要 Docker Compose v2、Go 1.22+、Node.js 22.12+ 与 npm（英文主文档见 `README.md`）。
 
-```sh
-make dev
-```
+- **Windows (PowerShell)**：
+  ```powershell
+  .\scripts\dev.ps1
+  ```
+- **macOS / Linux**：
+  ```sh
+  make dev
+  ```
+- **跨平台手动分进程启动**（分别启动 DB、Go 后端、Vite 前端）：
+  ```sh
+  docker compose up -d --wait
+  # 终端 1
+  cd api && go run .
+  # 终端 2
+  npm --prefix web ci && npm --prefix web run dev
+  ```
 
 浏览器打开 <http://127.0.0.1:5173>：
 
-- 首次启动会自动安装前端依赖并初始化 PostgreSQL。
+- 首次启动会自动安装前端依赖并初始化 PostgreSQL（内置与官方英文 Test Set 一致的演示种子）。
 - Vite 提供前端热更新，并将 `/api` 请求转发至 Go 后端。
-- 修改 Go 代码后，请按 `Ctrl+C` 停止并重新运行 `make dev`。
-- 数据库数据保存在本项目的 Compose 卷中；如需暂停数据库，可运行 `docker compose stop`。
+- 修改 Go 代码后，请按 `Ctrl+C` 停止并重新启动。
+- 数据库数据保存在本项目的 Compose 卷中；如需重置为初始演示数据，Windows 运行 `.\scripts\reset-db.ps1`，其他平台运行 `docker compose down -v && docker compose up -d --wait`。
 
 ## 演示
 
