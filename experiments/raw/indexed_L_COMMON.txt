@@ -1,0 +1,59 @@
+﻿                                                                                          QUERY PLAN                                                                                           
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=12009.63..13608.83 rows=39980 width=88) (actual time=95.903..137.783 rows=40000 loops=1)
+   Group Key: l.order_id, o.status, i.name, l.qty, l.unit_cents
+   Buffers: shared hit=2363
+   ->  Sort  (cost=12009.63..12109.58 rows=39980 width=52) (actual time=95.863..97.016 rows=40000 loops=1)
+         Sort Key: l.order_id, o.status, i.name, l.qty, l.unit_cents, v.batch_id
+         Sort Method: quicksort  Memory: 3837kB
+         Buffers: shared hit=2363
+         ->  Nested Loop  (cost=5743.20..8953.76 rows=39980 width=52) (actual time=55.860..86.581 rows=40000 loops=1)
+               Join Filter: (i.id = l.item_id)
+               Buffers: shared hit=2357
+               ->  Seq Scan on menu_item i  (cost=0.00..1.01 rows=1 width=16) (actual time=0.012..0.014 rows=1 loops=1)
+                     Buffers: shared hit=1
+               ->  Hash Join  (cost=5743.20..8453.00 rows=39980 width=42) (actual time=55.845..83.001 rows=40000 loops=1)
+                     Hash Cond: (o.id = l.order_id)
+                     Buffers: shared hit=2356
+                     ->  Seq Scan on food_order o  (cost=0.00..1935.00 rows=100000 width=19) (actual time=0.004..5.946 rows=100000 loops=1)
+                           Buffers: shared hit=935
+                     ->  Hash  (cost=5243.45..5243.45 rows=39980 width=32) (actual time=55.635..55.640 rows=40000 loops=1)
+                           Buckets: 65536  Batches: 1  Memory Usage: 3130kB
+                           Buffers: shared hit=1421
+                           ->  Hash Join  (cost=2732.65..5243.45 rows=39980 width=32) (actual time=23.921..47.115 rows=40000 loops=1)
+                                 Hash Cond: (l.id = v.line_id)
+                                 Buffers: shared hit=1421
+                                 ->  Seq Scan on order_line l  (cost=0.00..1736.00 rows=100000 width=28) (actual time=0.005..5.329 rows=100000 loops=1)
+                                       Buffers: shared hit=736
+                                 ->  Hash  (cost=2232.90..2232.90 rows=39980 width=20) (actual time=23.690..23.693 rows=40000 loops=1)
+                                       Buckets: 65536  Batches: 1  Memory Usage: 2700kB
+                                       Buffers: shared hit=685
+                                       ->  Hash Join  (cost=333.29..2232.90 rows=39980 width=20) (actual time=1.081..15.502 rows=40000 loops=1)
+                                             Hash Cond: (v.batch_id = b.batch_id)
+                                             Buffers: shared hit=685
+                                             ->  Seq Scan on serving v  (cost=0.00..1637.00 rows=100000 width=20) (actual time=0.008..4.966 rows=100000 loops=1)
+                                                   Buffers: shared hit=637
+                                             ->  Hash  (cost=283.29..283.29 rows=4000 width=8) (actual time=1.016..1.017 rows=4000 loops=1)
+                                                   Buckets: 4096  Batches: 1  Memory Usage: 189kB
+                                                   Buffers: shared hit=48
+                                                   ->  Bitmap Heap Scan on batch_input b  (cost=99.29..283.29 rows=4000 width=8) (actual time=0.126..0.452 rows=4000 loops=1)
+                                                         Recheck Cond: (lot_id = 'L_COMMON'::text)
+                                                         Heap Blocks: exact=26
+                                                         Buffers: shared hit=48
+                                                         ->  Bitmap Index Scan on idx_batch_input_lot_batch  (cost=0.00..98.29 rows=4000 width=0) (actual time=0.115..0.115 rows=4000 loops=1)
+                                                               Index Cond: (lot_id = 'L_COMMON'::text)
+                                                               Buffers: shared hit=22
+ Planning:
+   Buffers: shared hit=421
+ Planning Time: 2.384 ms
+ Execution Time: 140.623 ms
+(47 rows)
+
+
+--- Result Set Check ---
+
+ affected_orders | total_portions 
+-----------------+----------------
+           40000 |          40000
+(1 row)
+

@@ -222,6 +222,133 @@ func TestOfficialTestSetAndTraceability(t *testing.T) {
 	if len(hits) != 1 || hits[0].OrderID != o1ID || hits[0].Portions != 2 || hits[0].TotalCents != 3200 || len(hits[0].Paths) != 2 {
 		t.Fatalf("unexpected L17 trace result: %+v", hits)
 	}
+
+	// Traceability boundaries: L18 -> O501 (1 portion, 1 path), unused L99 -> 0 orders.
+	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/trace/L18", nil, &hits); code != 200 {
+		t.Fatalf("trace L18 status=%d", code)
+	}
+	if len(hits) != 1 || hits[0].OrderID != "O501" || hits[0].Portions != 1 || hits[0].TotalCents != 1600 || len(hits[0].Paths) != 1 {
+		t.Fatalf("unexpected L18 trace result: %+v", hits)
+	}
+	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/trace/L99", nil, &hits); code != 200 || len(hits) != 0 {
+		t.Fatalf("expected 0 hits for unused lot L99, code=%d hits=%+v", code, hits)
+	}
+}
+
+func TestRBACAndValidationBoundaries(t *testing.T) {
+	db := openTestDB(t)
+	resetDemoDB(t, db)
+	t.Cleanup(func() { resetDemoDB(t, db) })
+
+	a := &app{db: db}
+	srv := httptest.NewServer(a.routes())
+	defer srv.Close()
+
+	anon := newTestClient(t)
+	student := newTestClient(t)
+	otherStudent := newTestClient(t)
+	admin := newTestClient(t)
+
+	// Unauthenticated & bad credentials -> 401.
+	if code := doJSON(t, anon, http.MethodGet, srv.URL+"/api/me", nil, nil); code != 401 {
+		t.Fatalf("anon /api/me expected 401, got %d", code)
+	}
+	if code := doJSON(t, anon, http.MethodPost, srv.URL+"/api/login", map[string]string{
+		"username": "zhen001", "password": "wrong",
+	}, nil); code != 401 {
+		t.Fatalf("wrong password expected 401, got %d", code)
+	}
+
+	loginAs(t, student, srv.URL, "zhen001", "Zhen12345")
+	loginAs(t, admin, srv.URL, "jia001", "Jia12345")
+
+	// Register a second student and verify cross-student order isolation -> 404.
+	if code := doJSON(t, anon, http.MethodPost, srv.URL+"/api/register", map[string]string{
+		"username": "other002", "display_name": "Other Student", "phone": "13800002222", "password": "Other123",
+	}, nil); code != 200 {
+		t.Fatalf("register other002 expected 200, got %d", code)
+	}
+	loginAs(t, otherStudent, srv.URL, "other002", "Other123")
+	if code := doJSON(t, otherStudent, http.MethodGet, srv.URL+"/api/orders/O501", nil, nil); code != 404 {
+		t.Fatalf("cross-student GET O501 expected 404, got %d", code)
+	}
+	if code := doJSON(t, otherStudent, http.MethodPost, srv.URL+"/api/orders/O502/edit", map[string]int{"qty": 2}, nil); code != 404 {
+		t.Fatalf("cross-student edit O502 expected 404, got %d", code)
+	}
+
+	// RBAC: student cannot access admin endpoints; admin cannot place/edit/receive orders.
+	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/batches", nil, nil); code != 403 {
+		t.Fatalf("student /api/batches expected 403, got %d", code)
+	}
+	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/trace/L17", nil, nil); code != 403 {
+		t.Fatalf("student /api/trace expected 403, got %d", code)
+	}
+	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders", map[string]any{"item": "M11", "qty": 1}, nil); code != 403 {
+		t.Fatalf("admin POST /api/orders expected 403, got %d", code)
+	}
+
+	// Input validation boundaries.
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{"items": []any{}}, nil); code != 400 {
+		t.Fatalf("empty items expected 400, got %d", code)
+	}
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{"item": "M11", "qty": 0}, nil); code != 400 {
+		t.Fatalf("qty=0 expected 400, got %d", code)
+	}
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{"item": "M11", "qty": -3}, nil); code != 400 {
+		t.Fatalf("qty=-3 expected 400, got %d", code)
+	}
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders", map[string]any{"item": "M99", "qty": 1}, nil); code != 404 {
+		t.Fatalf("unknown item expected 404, got %d", code)
+	}
+
+	// Edit pending order O502 and verify price snapshot integrity when menu price changes.
+	if code := doJSON(t, student, http.MethodPost, srv.URL+"/api/orders/O502/edit", map[string]int{"qty": 3}, nil); code != 200 {
+		t.Fatalf("edit O502 expected 200, got %d", code)
+	}
+	if _, err := db.Exec(`UPDATE menu_item SET price_cents = 2500 WHERE id = 'M12'`); err != nil {
+		t.Fatalf("update menu price: %v", err)
+	}
+	var o502 testOrder
+	if code := doJSON(t, student, http.MethodGet, srv.URL+"/api/orders/O502", nil, &o502); code != 200 {
+		t.Fatalf("GET O502 status=%d", code)
+	}
+	if o502.TotalCents != 5400 || len(o502.Lines) != 1 || o502.Lines[0].Qty != 3 || o502.Lines[0].UnitCents != 1800 {
+		t.Fatalf("historical unit_cents should remain 1800, got %+v", o502)
+	}
+
+	// Dispatch without courier -> 409.
+	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/O502/dispatch", map[string]any{
+		"lines": map[string]map[string]int{"M12": {"K33": 3}},
+	}, nil); code != 409 {
+		t.Fatalf("dispatch without courier expected 409, got %d", code)
+	}
+
+	// Assign D11, then reject wrong-dish batch K31 and mismatched sum.
+	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/O502/assign", map[string]string{"courier": "D11"}, nil); code != 200 {
+		t.Fatalf("assign O502 expected 200, got %d", code)
+	}
+	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/O502/dispatch", map[string]any{
+		"lines": map[string]map[string]int{"M12": {"K31": 3}},
+	}, nil); code != 400 {
+		t.Fatalf("wrong-dish batch expected 400, got %d", code)
+	}
+	if code := doJSON(t, admin, http.MethodPost, srv.URL+"/api/orders/O502/dispatch", map[string]any{
+		"lines": map[string]map[string]int{"M12": {"K33": 2}},
+	}, nil); code != 400 {
+		t.Fatalf("mismatched portion sum expected 400, got %d", code)
+	}
+
+	// Multi-lot batch non-double-counting check on O501 (add a second lot to K30).
+	if _, err := db.Exec(`INSERT INTO ingredient_lot(id, name, supplier_label) VALUES ('L20', 'Broth', 'TestLot-20'); INSERT INTO batch_input(batch_id, lot_id) VALUES ('K30', 'L20');`); err != nil {
+		t.Fatalf("add second lot to K30: %v", err)
+	}
+	var o501 testOrder
+	if code := doJSON(t, admin, http.MethodGet, srv.URL+"/api/orders/O501", nil, &o501); code != 200 {
+		t.Fatalf("GET O501 status=%d", code)
+	}
+	if o501.TotalCents != 1600 || len(o501.Lines) != 1 || len(o501.Lines[0].Sources) != 1 || o501.Lines[0].Sources[0].Qty != 1 || len(o501.Lines[0].Sources[0].Lots) != 2 {
+		t.Fatalf("multi-lot batch must not double count portions or total: %+v", o501)
+	}
 }
 
 func TestMultiItemOrderEditAndDispatch(t *testing.T) {

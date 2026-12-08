@@ -1,0 +1,50 @@
+﻿                                                                          QUERY PLAN                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=3227.53..3267.13 rows=990 width=88) (actual time=14.770..14.790 rows=20 loops=1)
+   Group Key: l.order_id, o.status, i.name, l.qty, l.unit_cents
+   Buffers: shared hit=918
+   ->  Sort  (cost=3227.53..3230.01 rows=990 width=52) (actual time=14.735..14.739 rows=20 loops=1)
+         Sort Key: l.order_id, o.status, i.name, l.qty, l.unit_cents, v.batch_id
+         Sort Method: quicksort  Memory: 26kB
+         Buffers: shared hit=918
+         ->  Nested Loop  (cost=435.97..3178.27 rows=990 width=52) (actual time=1.421..14.676 rows=20 loops=1)
+               Join Filter: (i.id = l.item_id)
+               Buffers: shared hit=912
+               ->  Seq Scan on menu_item i  (cost=0.00..1.01 rows=1 width=16) (actual time=0.012..0.013 rows=1 loops=1)
+                     Buffers: shared hit=1
+               ->  Nested Loop  (cost=435.97..3164.89 rows=990 width=42) (actual time=1.406..14.655 rows=20 loops=1)
+                     Buffers: shared hit=911
+                     ->  Nested Loop  (cost=435.56..2681.85 rows=990 width=32) (actual time=1.387..14.507 rows=20 loops=1)
+                           Buffers: shared hit=831
+                           ->  Hash Join  (cost=435.26..2334.87 rows=990 width=20) (actual time=1.356..14.450 rows=20 loops=1)
+                                 Hash Cond: (v.batch_id = b.batch_id)
+                                 Buffers: shared hit=771
+                                 ->  Seq Scan on serving v  (cost=0.00..1637.00 rows=100000 width=20) (actual time=0.005..6.028 rows=100000 loops=1)
+                                       Buffers: shared hit=637
+                                 ->  Hash  (cost=434.03..434.03 rows=99 width=8) (actual time=1.332..1.333 rows=2 loops=1)
+                                       Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                       Buffers: shared hit=134
+                                       ->  Seq Scan on batch_input b  (cost=0.00..434.03 rows=99 width=8) (actual time=1.089..1.315 rows=2 loops=1)
+                                             Filter: (lot_id = 'L_RARE'::text)
+                                             Rows Removed by Filter: 24000
+                                             Buffers: shared hit=134
+                           ->  Index Scan using order_line_pkey on order_line l  (cost=0.29..0.35 rows=1 width=28) (actual time=0.002..0.002 rows=1 loops=20)
+                                 Index Cond: (id = v.line_id)
+                                 Buffers: shared hit=60
+                     ->  Index Scan using food_order_pkey on food_order o  (cost=0.42..0.49 rows=1 width=19) (actual time=0.007..0.007 rows=1 loops=20)
+                           Index Cond: (id = l.order_id)
+                           Buffers: shared hit=80
+ Planning:
+   Buffers: shared hit=381
+ Planning Time: 4.339 ms
+ Execution Time: 14.970 ms
+(38 rows)
+
+
+--- Result Set Check ---
+
+ affected_orders | total_portions 
+-----------------+----------------
+              20 |             20
+(1 row)
+

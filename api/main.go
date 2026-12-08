@@ -16,9 +16,10 @@ import (
 )
 
 type user struct {
-	Name string `json:"name"`
-	ID   string `json:"id"`
-	Role string `json:"role"`
+	Name  string `json:"name"`
+	ID    string `json:"id"`
+	Phone string `json:"phone"`
+	Role  string `json:"role"`
 }
 type app struct {
 	db       *sql.DB
@@ -85,7 +86,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request, _ user) (any, error)
 		return nil, e
 	}
 	var u user
-	e := a.db.QueryRowContext(r.Context(), `SELECT username,display_name,role FROM account WHERE username=$1 AND password_hash=crypt($2,password_hash)`, in.Username, in.Password).Scan(&u.ID, &u.Name, &u.Role)
+	e := a.db.QueryRowContext(r.Context(), `SELECT username,display_name,phone,role FROM account WHERE username=$1 AND password_hash=crypt($2,password_hash)`, in.Username, in.Password).Scan(&u.ID, &u.Name, &u.Phone, &u.Role)
 	if e == sql.ErrNoRows {
 		return nil, problem{401, "Invalid username or password"}
 	}
@@ -113,7 +114,9 @@ func (a *app) list(r *http.Request, q string, args ...any) (any, error) {
 func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/login", a.handle("", a.login))
+	mux.HandleFunc("POST /api/register", a.handle("", a.register))
 	mux.HandleFunc("GET /api/me", a.handle("any", func(_ http.ResponseWriter, _ *http.Request, u user) (any, error) { return u, nil }))
+	mux.HandleFunc("PATCH /api/me", a.handle("any", a.updateProfile))
 	mux.HandleFunc("POST /api/logout", a.handle("any", func(w http.ResponseWriter, r *http.Request, u user) (any, error) {
 		if c, err := r.Cookie("tracelab"); err == nil {
 			a.sessions.Delete(c.Value)
@@ -121,6 +124,16 @@ func (a *app) routes() http.Handler {
 		http.SetCookie(w, &http.Cookie{Name: "tracelab", Path: "/", MaxAge: -1})
 		return true, nil
 	}))
+	mux.HandleFunc("GET /api/stores", a.handle("any", func(_ http.ResponseWriter, r *http.Request, _ user) (any, error) {
+		return a.list(r, `SELECT id, name FROM store ORDER BY id`)
+	}))
+	mux.HandleFunc("POST /api/stores", a.handle("admin", a.createStore))
+	mux.HandleFunc("DELETE /api/stores/{id}", a.handle("admin", a.deleteStore))
+	mux.HandleFunc("GET /api/couriers", a.handle("admin", func(_ http.ResponseWriter, r *http.Request, _ user) (any, error) {
+		return a.list(r, `SELECT id, name FROM courier ORDER BY id`)
+	}))
+	mux.HandleFunc("POST /api/couriers", a.handle("admin", a.createCourier))
+	mux.HandleFunc("DELETE /api/couriers/{id}", a.handle("admin", a.deleteCourier))
 	mux.HandleFunc("GET /api/menu", a.handle("any", func(_ http.ResponseWriter, r *http.Request, u user) (any, error) {
 		return a.list(r, `SELECT i.id,i.store_id,i.name,i.price_cents,s.name AS store FROM menu_item i JOIN store s ON s.id=i.store_id ORDER BY i.id`)
 	}))
