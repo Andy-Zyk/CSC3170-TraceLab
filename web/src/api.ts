@@ -1,4 +1,11 @@
-export type User = { id: string; name: string; role: "student" | "admin" };
+export type User = {
+  id: string;
+  name: string;
+  phone: string;
+  role: "student" | "admin";
+};
+export type Store = { id: string; name: string };
+export type Courier = { id: string; name: string };
 export type Dish = {
   id: string;
   store_id: string;
@@ -36,17 +43,19 @@ export type Hit = {
   portions: number;
   paths: { batch: string; item: string; dish: string; qty: number }[];
 };
-export async function api<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(
-    "/api/" + path,
-    body === undefined
-      ? {}
-      : {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
-  );
+
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  method?: "GET" | "POST" | "PATCH" | "DELETE",
+): Promise<T> {
+  const actualMethod = method ?? (body === undefined ? "GET" : "POST");
+  const init: RequestInit = { method: actualMethod };
+  if (body !== undefined) {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+  const response = await fetch("/api/" + path, init);
   let data: unknown;
   try {
     data = await response.json();
@@ -66,6 +75,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
   }
   return data as T;
 }
+
 export const money = (cents: number) => "CNY " + (cents / 100).toFixed(2);
 export const states = {
   pending: "Awaiting dispatch",
