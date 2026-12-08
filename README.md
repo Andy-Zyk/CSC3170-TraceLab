@@ -47,19 +47,41 @@ The system runs as **separate client, server, and database processes**:
   make dev
   ```
 
-## Resetting the Database
+## Resetting & Switching Datasets
 
-Demo batches `K31` and `K32` each have 1 portion. To reset the database volume back to the clean initial seed state before re-running the demo:
+Three independent resettable datasets are included (`demo` official Test Set, `example` Example Set, and `k90` Lecture 18 concurrency seed):
 
 - **Windows (PowerShell)**:
   ```powershell
-  .\scripts\reset-db.ps1
+  .\scripts\reset-db.ps1                   # demo (default)
+  .\scripts\reset-db.ps1 -Dataset example  # example set (S01/S02)
+  .\scripts\reset-db.ps1 -Dataset k90      # Lecture 18 K90 concurrency seed
   ```
-- **Any platform**:
+- **macOS / Linux**:
   ```sh
-  docker compose down -v
-  docker compose up -d --wait
+  make reset-demo
+  make reset-example
+  make reset-k90
   ```
+
+## Running Automated Tests & Database Experiments
+
+With PostgreSQL running (`docker compose up -d --wait`), run all **7 Go integration & concurrency test suites** (covers official 13-step Test Set, RBAC/isolation/validation boundaries, multi-item cart/edit/dispatch & price snapshots, student registration & profile updates, admin store/courier CRUD with `RESTRICT`, HTTP concurrent dispatch, and deterministic Lecture 18 `K90` two-direction concurrency):
+
+```sh
+cd api
+go test -v -count=1 ./...
+```
+
+To print parameterized SQL statements during testing or live demo, set `TRACELAB_LOG_SQL=1`.
+
+To reproduce the **Section 6 Reverse-Index `EXPLAIN (ANALYZE, BUFFERS)` Experiment** on the deterministic 100,000-row `perf` dataset:
+
+```powershell
+.\scripts\run-index-exp.ps1
+```
+
+Saved results and analysis reports are located in `experiments/index_experiment.md`, `experiments/concurrency_experiment.md`, and `experiments/raw/`.
 
 ## Demo Walkthrough (Official Test Set)
 
@@ -77,29 +99,9 @@ Seeded data:
 2. **Admin workflow (`F-A1`–`F-A6`)**: In an incognito window, log in as `jia001`, filter by `Awaiting dispatch` (`F-A2`), try assigning `D99` to `O1` (`F-A3`, rejected with HTTP 404), assign `D11` (`F-A4`), dispatch `O1` with `K31` × 1 and `K32` × 1 (`F-A5`), and click **View Details** on `O1` (`F-A6*`, calls `GET /api/orders/{id}`).
 3. **Lot Traceability**: Query ingredient lot `L17` to see `1 affected order, 2 portions, 2 paths (K31 × 1 / K32 × 1)` with order total remaining `CNY 32.00`. Query `L18` to see `O501`.
 
-## Running Automated Tests
+## Implemented Scope
 
-With PostgreSQL running (`docker compose up -d --wait`), run the end-to-end Go integration and concurrency test suite (covers the 13-step official Test Set, lot traceability, RBAC/validation boundaries, price snapshot integrity, and concurrent last-portion dispatch):
-
-```sh
-cd api
-go test -v -count=1 ./...
-```
-
-To print the parameterized SQL statements during the test run, set `TRACELAB_LOG_SQL=1`.
-
-## Project Layout
-
-| Path | Description |
-|---|---|
-| `db/01_schema.sql` | Relational schema, constraints, reverse traceability indexes, and `available_batch` view |
-| `db/02_seed.sql` | Official Test Set seed data and kitchen batch / ingredient lot records |
-| `api/main.go`, `api/orders.go` | HTTP routing, cookie sessions, RBAC, order lifecycle, dispatch transaction, and traceability SQL |
-| `web/src/main.tsx`, `web/src/api.ts`, `web/src/style.css` | React client UI, API client, and styling |
-| `compose.yaml` | PostgreSQL 17 service configuration |
-| `scripts/dev.ps1`, `scripts/reset-db.ps1`, `Makefile` | Cross-platform development and reset helpers |
-| `Design.md` | Full Chinese design document |
-
-## Current Prototype Scope
-
-Each order currently contains a single dish line (`UNIQUE(order_id)` in `order_line`) with arbitrary positive quantity that can be fulfilled across multiple kitchen batches. Prices are stored as integer cents (`price_cents` / `unit_cents`). Student registration, profile editing, store/courier management CRUD, and large-scale index benchmarks are planned for the next iteration.
+- **Multi-item Campus Ordering**: Same-store multi-dish cart and single-click ordering with upfront line & total price previews, multi-line editing on pending orders (retaining historical `unit_cents` snapshots while pricing newly added items at current menu prices), and cross-store rejection.
+- **Account & Admin Management**: Student self-registration (`student` role only), profile updates (`PATCH /api/me`), and admin store/courier CRUD with foreign-key `ON DELETE RESTRICT` protection.
+- **Deadlock-Free Dispatch & Bidirectional Traceability**: Multi-line dispatch locks all referenced `kitchen_batch` rows in ascending `batch_id` order under `READ COMMITTED`, preventing overselling; lot traceability aggregates portions and paths per order without double-counting totals.
+- **UI & Accessibility**: Neutral Light/Dark theme with persistent toggle, focused card actions (with Test Set `F-U3*` / `F-U4` guard checks inside Order Details), and focus-trapped accessible modals.
