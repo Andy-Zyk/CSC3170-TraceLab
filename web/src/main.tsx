@@ -1522,75 +1522,91 @@ function App() {
 
                       {cartEntries.length > 0 && (
                         <div className="cart-card">
-                          <div className="row">
+                          <div className="cart-header">
                             <div>
-                              <h3 className="card-title">
-                                Shopping Cart · {cartEntries[0].dish.store} (
-                                <code>{cartEntries[0].dish.store_id}</code>)
+                              <div className="cart-kicker">
+                                Shopping Cart · {cartEntries.length}{" "}
+                                {cartEntries.length === 1 ? "dish" : "dishes"}
+                              </div>
+                              <h3 className="cart-store-title">
+                                <span>{cartEntries[0].dish.store}</span>
+                                <code>{cartEntries[0].dish.store_id}</code>
                               </h3>
-                              <p className="section-hint">
-                                Review quantities and total before placing your
-                                order.
-                              </p>
                             </div>
                             <button
                               type="button"
-                              className="subtle"
                               onClick={() => setCart({})}
                             >
                               Clear Cart
                             </button>
                           </div>
 
-                          {cartEntries.map(({ dish, qty }) => {
-                            const subtotal =
-                              Math.max(0, qty) * dish.price_cents;
-                            return (
-                              <div key={dish.id} className="cart-row">
-                                <div>
-                                  <strong>{dish.name}</strong> (
-                                  <code>{dish.id}</code>)
-                                  <div className="meta-line">
-                                    {Math.max(0, qty)} ×{" "}
-                                    {money(dish.price_cents)} ={" "}
-                                    <strong>{money(subtotal)}</strong>
+                          <div className="cart-body">
+                            {cartEntries.map(({ dish, qty }) => {
+                              const subtotal =
+                                Math.max(0, qty) * dish.price_cents;
+                              return (
+                                <div key={dish.id} className="cart-item">
+                                  <div>
+                                    <div className="cart-item-title">
+                                      <span>{dish.name}</span>
+                                      <code>{dish.id}</code>
+                                    </div>
+                                    <div
+                                      className="meta-line"
+                                      style={{ marginTop: "0.25rem" }}
+                                    >
+                                      <span>
+                                        {Math.max(0, qty)} ×{" "}
+                                        {money(dish.price_cents)}
+                                      </span>
+                                      <span>=</span>
+                                      <strong style={{ color: "var(--text)" }}>
+                                        {money(subtotal)}
+                                      </strong>
+                                    </div>
+                                  </div>
+                                  <div className="controls">
+                                    <label className="field-label">
+                                      Quantity
+                                      <input
+                                        type="number"
+                                        min="1"
+                                        value={qty}
+                                        onChange={(e) =>
+                                          setCart({
+                                            ...cart,
+                                            [dish.id]: +e.target.value,
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      className="subtle"
+                                      onClick={() => {
+                                        const next = { ...cart };
+                                        delete next[dish.id];
+                                        setCart(next);
+                                      }}
+                                    >
+                                      Remove
+                                    </button>
                                   </div>
                                 </div>
-                                <div className="controls">
-                                  <label className="field-label">
-                                    Quantity
-                                    <input
-                                      type="number"
-                                      min="1"
-                                      value={qty}
-                                      onChange={(e) =>
-                                        setCart({
-                                          ...cart,
-                                          [dish.id]: +e.target.value,
-                                        })
-                                      }
-                                    />
-                                  </label>
-                                  <button
-                                    type="button"
-                                    className="subtle"
-                                    onClick={() => {
-                                      const next = { ...cart };
-                                      delete next[dish.id];
-                                      setCart(next);
-                                    }}
-                                  >
-                                    Remove
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
+                              );
+                            })}
+                          </div>
 
-                          <div className="cart-row">
-                            <span className="price">
-                              Order Total: {money(cartTotal)}
-                            </span>
+                          <div className="cart-footer">
+                            <div className="cart-total-group">
+                              <span className="cart-total-label">
+                                Order Total
+                              </span>
+                              <span className="cart-total-amount">
+                                {money(cartTotal)}
+                              </span>
+                            </div>
                             <button
                               type="button"
                               className="primary"
