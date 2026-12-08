@@ -87,9 +87,8 @@ To print parameterized SQL statements during testing or live demo, set `TRACELAB
 
 To reproduce the **Section 6 Reverse-Index `EXPLAIN (ANALYZE, BUFFERS)` Experiment** on the deterministic 100,010-row multi-item `perf` dataset using the exact multi-item Q2 API SQL:
 
-```powershell
-.\scripts\run-index-exp.ps1
-```
+- **Windows (PowerShell)**: `.\scripts\run-index-exp.ps1`
+- **macOS / Linux**: `make exp-index` (runs `scripts/run-index-exp.sh`)
 
 Saved results and analysis reports are located in `experiments/index_experiment.md`, `experiments/concurrency_experiment.md`, and `experiments/raw/`.
 
@@ -100,7 +99,7 @@ Seeded accounts:
 - **Admin**: `jia001` / `Jia12345` (`Laoshi Jia`)
 
 Seeded data:
-- Stores & Menu: `S11` (`Campus Noodle Shop`) selling `M11` (`Vegetable Noodles`, CNY 16.00); `S12` (`Campus Canteen`) selling `M12` (`Chicken Rice`, CNY 18.00).
+- Stores & Menu: `S11` (`Campus Noodle Shop`) selling `M11` (`Vegetable Noodles`, CNY 16.00) and `M13` (`Braised Egg`, CNY 4.00); `S12` (`Campus Canteen`) selling `M12` (`Chicken Rice`, CNY 18.00) and `M14` (`Iced Lemon Tea`, CNY 6.00).
 - Couriers: `D11` exists; `D99` does not exist.
 - Orders: `O501` (`M11` × 1, CNY 16.00, `In delivery`, `D11`, from batch `K30` / lot `L18`); `O502` (`M12` × 1, CNY 18.00, `Awaiting dispatch`, unassigned).
 - Kitchen batches: `K31` and `K32` each have 1 portion of `M11` using ingredient lot `L17`.

@@ -1,4 +1,7 @@
-.PHONY: dev reset-demo reset-example reset-k90
+.PHONY: dev reset-demo reset-example reset-k90 exp-index
+
+exp-index:
+	sh scripts/run-index-exp.sh
 
 reset-demo:
 	docker compose down -v
