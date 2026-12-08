@@ -493,7 +493,7 @@ function App() {
   }
 
   function addToCart(dish: Dish) {
-    const existingIds = Object.keys(cart).filter((id) => cart[id] > 0);
+    const existingIds = Object.keys(cart);
     if (existingIds.length > 0) {
       const firstDish = menu.find((d) => d.id === existingIds[0]);
       if (firstDish && firstDish.store_id !== dish.store_id) {
@@ -508,11 +508,10 @@ function App() {
   }
 
   const cartEntries = Object.entries(cart)
-    .filter(([, q]) => q > 0)
     .map(([id, qty]) => ({ dish: menu.find((d) => d.id === id)!, qty }))
     .filter((e) => e.dish);
   const cartTotal = cartEntries.reduce(
-    (sum, e) => sum + e.dish.price_cents * e.qty,
+    (sum, e) => sum + e.dish.price_cents * Math.max(0, e.qty),
     0,
   );
 
@@ -673,8 +672,18 @@ function App() {
                             item: e.dish.id,
                             qty: e.qty,
                           }));
-                          setCart({});
-                          action("orders", { items });
+                          run(async () => {
+                            const res = await api<{ id?: string }>("orders", {
+                              items,
+                            });
+                            setCart({});
+                            await refresh(user!);
+                            setNotice(
+                              res.id
+                                ? "Created order " + res.id
+                                : "Order created",
+                            );
+                          });
                         }}
                       >
                         Place Order
