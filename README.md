@@ -1,124 +1,90 @@
 # TraceLab — Campus Food Ordering & Ingredient Lot Traceability
 
-CSC3170 Course Project (**CUHK(SZ) Food Ordering System**). Students place, edit, and confirm receipt of food orders; administrators assign couriers, dispatch orders from specific kitchen batches, and trace affected orders back to ingredient lots.
+CSC3170 Course Project (**CUHK(SZ) Campus Food Ordering System**). Students register, place/edit single- or multi-dish food orders, and confirm receipt; administrators assign couriers, dispatch meals from specific kitchen batches, trace affected orders by ingredient lot, and manage stores/couriers.
+
+> 中文文档见 [`README_zh.md`](README_zh.md).
 
 ## Architecture
 
-The system runs as **separate client, server, and database processes**:
+The system runs as **three independent processes** with strict client–server separation:
 
-- **Database**: PostgreSQL 17 (`compose.yaml`, initialized automatically from `db/01_schema.sql` and `db/02_seed.sql`).
-- **Backend API**: Go 1.22+ HTTP server (`api/`), listening on `127.0.0.1:8081` — the only component that connects to PostgreSQL.
-- **Frontend Web Client**: React 19 + TypeScript + Vite (`web/`), listening on `127.0.0.1:5173` and proxying `/api/*` to the Go API server.
+```text
+React 19 + Vite (127.0.0.1:5173)  ──/api/*──▶  Go HTTP API (127.0.0.1:8081)  ──SQL──▶  PostgreSQL 17 (127.0.0.1:15432)
+```
 
-## Prerequisites
+| Layer | Path | Responsibility |
+|---|---|---|
+| **Database** | `db/`, `compose.yaml` | Schema, constraints, `available_batch` view, and 3 resettable datasets (`demo`, `example`, `k90`) |
+| **Backend API** | `api/` | Auth/RBAC, order & CRUD endpoints, ACID transactions, ordered batch locking, traceability SQL, live SQL logging |
+| **Frontend** | `web/` | Student & Admin workspaces, multi-item cart, order details/traceability modals, light/dark theme |
+| **Experiments** | `experiments/`, `scripts/` | 100k-row reverse-index `EXPLAIN (ANALYZE, BUFFERS)` report & Lecture 18 `K90` concurrency study |
 
-- Docker Desktop / Docker Compose v2
-- Go 1.22+
-- Node.js 22.12+ and npm
+## Core Design & Graded Features
 
-### Third-Party Dependencies
+### Database & Backend Engineering
+- **Normalized Schema (`db/01_schema.sql`)**: 10 BCNF/3NF tables (`account`, `store`, `menu_item`, `courier`, `food_order`, `order_line`, `ingredient_lot`, `kitchen_batch`, `batch_input`, `serving`) plus `available_batch` view (`cooked_qty - served_qty`).
+- **Integrity & Derived Totals**: Authoritative server-side price lookup and `order_line.unit_cents` snapshots; order totals are always computed as `SUM(qty * unit_cents)`. Protected by composite keys, `CHECK` constraints, and `ON DELETE RESTRICT` on referenced stores/couriers.
+- **Security & RBAC (`api/`)**: Only the Go server connects to PostgreSQL. Passwords use `pgcrypto` salted bcrypt hashes; sessions use `HttpOnly` cookies enforcing strict `student` vs. `admin` isolation.
+- **ACID Transactions & Concurrency**: `POST /api/orders/{id}/dispatch` runs under `READ COMMITTED`, locks `food_order FOR UPDATE`, then locks `kitchen_batch` rows in ascending `batch_id` order to prevent deadlocks and overselling the last portion.
+- **Fan-Out-Free Aggregation**: Order detail and lot-traceability queries aggregate `serving` and `batch_input` in subqueries per `order_line`, preventing total inflation across multi-batch servings.
+- **Performance & Concurrency Studies**:
+  - **Reverse-Index Benchmark** (`experiments/index_experiment.md`): 100,010-row `EXPLAIN (ANALYZE, BUFFERS)` study achieving **11.9× speedup** (10.28 ms → 0.86 ms, −70% buffer hits) on selective lots (`0.02%`) and analyzing PostgreSQL's cost-based Hash Join fallback on common lots (`40%`).
+  - **Concurrency Study** (`experiments/concurrency_experiment.md`): Deterministic two-direction `K90` last-portion contention test (1 succeeds, 1 rejected with HTTP 409, zero negative inventory).
 
-All third-party dependencies are declared in `compose.yaml`, `api/go.mod` (`api/go.sum`), and `web/package.json` (`web/package-lock.json`):
+### Feature Matrix (Official Test Set & Extensions)
+| Role | Implemented Features |
+|---|---|
+| **Student** | Login (`F-U1`), self-registration, profile editing; browse menu & place single-dish or same-store multi-dish cart orders (`F-U5*`); edit pending orders (preserving historical `unit_cents`); confirm receipt (`F-U6`); status filters (`F-U2`, `F-U7`); status-guard checks rejecting edits in delivery (`F-U3*`) and premature receipt (`F-U4`) accessible inside **View Order Details**. |
+| **Admin** | Login (`F-A1`); filter orders by status (`F-A2`); assign couriers with FK validation (`F-A3` 404 / `F-A4`); multi-batch dispatch (`F-A5`); full order & kitchen-batch lineage modal (`F-A6*`); reverse **Ingredient Lot Traceability** (`L17` / `L18`); Store & Courier CRUD with `RESTRICT` protection. |
 
-- **Database**: `postgres:17-alpine` with built-in PostgreSQL extension `pgcrypto` (bcrypt password hashing).
-- **Backend (Go)**: `github.com/lib/pq` (PostgreSQL driver); all HTTP routing and session handling use the Go standard library.
-- **Frontend (TypeScript/React)**: `react`, `react-dom`, `vite`, `typescript`, `@types/react`, `@types/react-dom` (plus optional Google Fonts `Newsreader`, `Inter`, `JetBrains Mono` with offline system font fallbacks).
+## Prerequisites & Third-Party Dependencies
 
-## Quick Start
+- **Required Tools**: Docker Desktop / Docker Compose v2, Go 1.22+, Node.js 22.12+ (with `npm`).
+- **Third-Party Dependencies** (declared in `compose.yaml`, `api/go.mod`, `web/package.json`):
+  - **Database**: `postgres:17-alpine` (with built-in `pgcrypto` extension).
+  - **Backend**: `github.com/lib/pq` (PostgreSQL driver); HTTP routing and sessions use the Go standard library.
+  - **Frontend**: `react`, `react-dom`, `vite`, `typescript`, `@types/react`, `@types/react-dom`.
 
-### Option A: Cross-Platform Manual Startup (Recommended for Client–Server Verification)
+## Local Deployment & Verification
 
-1. **Start PostgreSQL** (loads schema and official Test Set seed data automatically):
+### 1. Start All Three Processes
+
+1. **Start PostgreSQL** (listens on `127.0.0.1:15432`; automatically loads schema & official Test Set `demo` seed):
    ```sh
    docker compose up -d --wait
    ```
-2. **Start the Go API server** (Terminal 1; optionally set `TRACELAB_LOG_SQL=1` to print parameterized SQL statements for demo inspection):
+2. **Start the Go API server** (Terminal 1; optionally enable live ANSI-highlighted SQL logs with `TRACELAB_LOG_SQL=1`):
    ```sh
    cd api
    go run .
    ```
-3. **Start the React/Vite client** (Terminal 2):
+   *(PowerShell SQL log: `$env:TRACELAB_LOG_SQL="1"; go run .` · macOS/Linux: `TRACELAB_LOG_SQL=1 go run .`)*
+3. **Start the React/Vite frontend** (Terminal 2):
    ```sh
    npm --prefix web ci
    npm --prefix web run dev
    ```
-4. Open <http://127.0.0.1:5173> in your browser.
+4. Open **<http://127.0.0.1:5173>** in your browser.
 
-### Option B: One-Command Dev Scripts
+> **One-Command Dev Startup**: Windows PowerShell `.\scripts\dev.ps1` · macOS/Linux `make dev`.  
+> **Clean Stop**: `docker compose down -v` stops and removes the local database volume.
 
-- **Windows (PowerShell)**:
-  ```powershell
-  .\scripts\dev.ps1
-  ```
-- **macOS / Linux**:
+### 2. Seeded Demo Accounts (Official Test Set)
+
+| Role | Username | Password | Pre-Seeded State |
+|---|---|---|---|
+| **Student** | `zhen001` | `Zhen12345` | `O501` (`M11 × 1`, `In delivery`, `D11`, `K30`/`L18`), `O502` (`M12 × 1`, `Awaiting dispatch`) |
+| **Admin** | `jia001` | `Jia12345` | Open in an incognito window to test Student & Admin simultaneously; `K31`/`K32` (`L17`) ready to dispatch |
+
+### 3. Reset Datasets & Run Automated Tests / Experiments
+
+- **Reset database** (`demo` default, `example` for `S01`/`S02`, or `k90` for concurrency seed):
+  - Windows: `.\scripts\reset-db.ps1` (`-Dataset example` / `-Dataset k90`)
+  - macOS/Linux: `make reset-demo` / `make reset-example` / `make reset-k90`
+- **Run all 9 Go integration & concurrency test suites** (creates/drops isolated temporary DBs — never modifies live `tracelab` data; covers `F-U1`–`F-A6*`, Example Set `F01–F25` + `F-E1–F-E4`, RBAC, multi-item cart/edit, CRUD, migration, and `K90` concurrency):
   ```sh
-  make dev
+  cd api
+  go test -v -count=1 ./...
   ```
-
-## Resetting & Switching Datasets
-
-Three independent resettable datasets are included (`demo` official Test Set, `example` Example Set, and `k90` Lecture 18 concurrency seed):
-
-- **Windows (PowerShell)**:
-  ```powershell
-  .\scripts\reset-db.ps1                   # demo (default)
-  .\scripts\reset-db.ps1 -Dataset example  # example set (S01/S02)
-  .\scripts\reset-db.ps1 -Dataset k90      # Lecture 18 K90 concurrency seed
-  ```
-- **macOS / Linux**:
-  ```sh
-  make reset-demo
-  make reset-example
-  make reset-k90
-  ```
-
-## Upgrading an Existing Prototype Database Volume
-
-If you are upgrading an existing PostgreSQL data volume created by the initial single-item prototype (which had `UNIQUE(order_id)` on `order_line`) and want to keep existing accounts and orders, apply the idempotent migration script:
-
-```powershell
-Get-Content db\migrations\001_multi_item_order_line.sql -Raw | docker compose exec -T db psql -v ON_ERROR_STOP=1 -U tracelab -d tracelab
-```
-
-## Running Automated Tests & Database Experiments
-
-Both `go test` and `scripts\run-index-exp.ps1` create and clean up **isolated temporary PostgreSQL databases** (`tracelab_test_*` and `tracelab_perf_exp`), so running them **never modifies or wipes** your live `tracelab` application database.
-
-With PostgreSQL running (`docker compose up -d --wait`), run all **9 Go integration & concurrency test suites** (official 13-step Test Set, full Example Set `F01–F25` + `F-E1–F-E4`, RBAC/isolation/validation boundaries, multi-item cart/edit/dispatch & price snapshots, student registration & profile updates, admin store create/rename/view/delete & courier CRUD with `RESTRICT`, prototype-to-multi-item non-destructive migration, HTTP concurrent dispatch, and deterministic Lecture 18 `K90` two-direction concurrency):
-
-```sh
-cd api
-go test -v -count=1 ./...
-```
-
-To print parameterized SQL statements during testing or live demo, set `TRACELAB_LOG_SQL=1`.
-
-To reproduce the **Section 6 Reverse-Index `EXPLAIN (ANALYZE, BUFFERS)` Experiment** on the deterministic 100,010-row multi-item `perf` dataset using the exact multi-item Q2 API SQL:
-
-- **Windows (PowerShell)**: `.\scripts\run-index-exp.ps1`
-- **macOS / Linux**: `make exp-index` (runs `scripts/run-index-exp.sh`)
-
-Saved results and analysis reports are located in `experiments/index_experiment.md`, `experiments/concurrency_experiment.md`, and `experiments/raw/`.
-
-## Demo Walkthrough (Official Test Set)
-
-Seeded accounts:
-- **Student**: `zhen001` / `Zhen12345` (`Xuesheng Zhen`)
-- **Admin**: `jia001` / `Jia12345` (`Laoshi Jia`)
-
-Seeded data:
-- Stores & Menu: `S11` (`Campus Noodle Shop`) selling `M11` (`Vegetable Noodles`, CNY 16.00) and `M13` (`Braised Egg`, CNY 4.00); `S12` (`Campus Canteen`) selling `M12` (`Chicken Rice`, CNY 18.00) and `M14` (`Iced Lemon Tea`, CNY 6.00).
-- Couriers: `D11` exists; `D99` does not exist.
-- Orders: `O501` (`M11` × 1, CNY 16.00, `In delivery`, `D11`, from batch `K30` / lot `L18`); `O502` (`M12` × 1, CNY 18.00, `Awaiting dispatch`, unassigned).
-- Kitchen batches: `K31` and `K32` each have 1 portion of `M11` using ingredient lot `L17`.
-
-1. **Student workflow (`F-U1`–`F-U7`)**: Log in as `zhen001`, view `O501` and `O502`, attempt to edit `O501` (`F-U3*`, rejected with HTTP 409) and confirm receipt of `O502` (`F-U4`, rejected with HTTP 409), place an order for `M11` × 2 (`F-U5*`, returns `O503` / `O1`, total CNY 32.00), confirm receipt of `O501` (`F-U6`), and verify updated order statuses (`F-U7`).
-2. **Admin workflow (`F-A1`–`F-A6`)**: In an incognito window, log in as `jia001`, filter by `Awaiting dispatch` (`F-A2`), try assigning `D99` to `O1` (`F-A3`, rejected with HTTP 404), assign `D11` (`F-A4`), dispatch `O1` with `K31` × 1 and `K32` × 1 (`F-A5`), and click **View Details** on `O1` (`F-A6*`, calls `GET /api/orders/{id}`).
-3. **Lot Traceability**: Query ingredient lot `L17` to see `1 affected order, 2 portions, 2 paths (K31 × 1 / K32 × 1)` with order total remaining `CNY 32.00`. Query `L18` to see `O501`.
-
-## Implemented Scope
-
-- **Multi-item Campus Ordering**: Same-store multi-dish cart and single-click ordering with upfront line & total price previews, multi-line editing on pending orders (retaining historical `unit_cents` snapshots while pricing newly added items at current menu prices), and cross-store rejection.
-- **Account & Admin Management**: Student self-registration (`student` role only), profile updates (`PATCH /api/me`), and admin store/courier CRUD with foreign-key `ON DELETE RESTRICT` protection.
-- **Deadlock-Free Dispatch & Bidirectional Traceability**: Multi-line dispatch locks all referenced `kitchen_batch` rows in ascending `batch_id` order under `READ COMMITTED`, preventing overselling; lot traceability aggregates portions and paths per order without double-counting totals.
-- **UI & Accessibility**: Neutral Light/Dark theme with persistent toggle, focused card actions (with Test Set `F-U3*` / `F-U4` guard checks inside Order Details), and focus-trapped accessible modals.
+- **Reproduce 100k-row reverse-index experiment** (`experiments/index_experiment.md`):
+  - Windows: `.\scripts\run-index-exp.ps1` · macOS/Linux: `make exp-index`

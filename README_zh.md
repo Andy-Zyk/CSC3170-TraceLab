@@ -1,62 +1,90 @@
-# TraceLab · 校园配餐台
+# TraceLab — 校园点餐与食材批次追溯系统
 
-CSC3170 校园点餐与食材批次追溯原型。例如：学生下单两份时蔬面，管理员从两口不同锅次各发一份后，查询食材批次 `L17` 即可看到同一订单对应的两条用料路径。
+CSC3170 课程项目（**CUHK(SZ) Campus Food Ordering System**）。学生可注册登录、单品或同店多菜品下单、修改待发餐订单并确认收货；管理员可分派配送员、按厨房锅次发餐、按食材批次双向追溯受影响订单，并维护门店与配送员数据。
 
-## 启动
+> English documentation: [`README.md`](README.md).
 
-需要 Docker Compose v2、Go 1.22+、Node.js 22.12+ 与 npm（英文主文档见 `README.md`）。
+## 整体架构
 
-- **Windows (PowerShell)**：
-  ```powershell
-  .\scripts\dev.ps1
-  ```
-- **macOS / Linux**：
-  ```sh
-  make dev
-  ```
-- **跨平台手动分进程启动**（分别启动 DB、Go 后端、Vite 前端）：
-  ```sh
-  docker compose up -d --wait
-  # 终端 1
-  cd api && go run .
-  # 终端 2
-  npm --prefix web ci && npm --prefix web run dev
-  ```
+系统严格按 **前端、后端、数据库三进程分离** 运行：
 
-浏览器打开 <http://127.0.0.1:5173>：
-
-- 首次启动会自动安装前端依赖并初始化 PostgreSQL（内置与官方英文 Test Set 一致的演示种子）。
-- Vite 提供前端热更新，并将 `/api` 请求转发至 Go 后端。
-- 修改 Go 代码后，请按 `Ctrl+C` 停止并重新启动。
-- 数据库数据保存在本项目的 Compose 卷中；如需重置为初始演示数据，Windows 运行 `.\scripts\reset-db.ps1`，其他平台运行 `docker compose down -v && docker compose up -d --wait`。
-
-## 演示
-
-1. 选择学生账户并登录（`zhen001` / `Zhen12345`）。在 `Campus Noodle Shop (S11)` 选择 `Vegetable Noodles (M11)` 并将数量设为 `2`（实时显示 `2 × CNY 16.00 = CNY 32.00`）点击下单，并记下返回的订单编号；也可将同店两道菜（`M11` + `M13`）加入购物车多菜品结账。
-2. 在无痕窗口中选择管理员账户并登录（`jia001` / `Jia12345`）。找到刚才的待配送订单，分派配送员 `D11`，在锅次 `K31`、`K32` 各填 1 份并发餐。
-3. 在管理员的“批次追溯”栏查询 `L17`，结果应显示 1 张订单、2 份、2 条路径；查询 `L18` 可看到历史订单 `O501`。查看订单的“配餐来源”可反向核对所用食材。
-4. 刷新学生页面，确认收货。
-
-> 注：两个账号使用各自窗口的登录 Cookie；API 重启后需重新登录。
-
-演示种子数据中的 `K31`、`K32` 各仅有 1 份。如需重新演示，请先停止开发进程，再运行以下命令（会清空**本项目的本地数据库卷**，并按 SQL 种子重新初始化）：
-
-```sh
-docker compose down -v
-make dev
+```text
+React 19 + Vite (127.0.0.1:5173)  ──/api/*──▶  Go HTTP API (127.0.0.1:8081)  ──SQL──▶  PostgreSQL 17 (127.0.0.1:15432)
 ```
 
-## 修改入口
+| 层级 | 目录 | 核心职责 |
+|---|---|---|
+| **数据库** | `db/`, `compose.yaml` | 表结构、完整性约束、`available_batch` 视图与三套可重置种子数据（`demo`/`example`/`k90`） |
+| **后端 API** | `api/` | 认证与 RBAC 权限、订单与 CRUD 接口、ACID 事务、锅次加锁、追溯 SQL 与实时高亮日志 |
+| **前端界面** | `web/` | 学生/管理员双角色工作台、同店购物车、订单详情与追溯弹窗、浅/深色主题切换 |
+| **实验与脚本** | `experiments/`, `scripts/` | 10 万行反向索引 `EXPLAIN (ANALYZE, BUFFERS)` 实验与第 18 讲 `K90` 并发实验 |
 
-| 文件 | 内容 |
+## 核心设计与评分功能覆盖
+
+### 数据库与后端工程设计
+- **规范化模式（`db/01_schema.sql`）**：10 张 BCNF/3NF 核心表（`account`、`store`、`menu_item`、`courier`、`food_order`、`order_line`、`ingredient_lot`、`kitchen_batch`、`batch_input`、`serving`）及 `available_batch` 视图（剩余可用份数）。
+- **完整性与无冗余金额**：下单由后端查表取权威单价并快照至 `order_line.unit_cents`，订单总额始终由 `SUM(qty * unit_cents)` 派生；配合复合主键、`CHECK` 约束与外键 `ON DELETE RESTRICT` 防止误删关联门店/配送员。
+- **安全与权限隔离（`api/`）**：仅 Go 后端直连 PostgreSQL；密码使用 `pgcrypto` 加盐 bcrypt 哈希，会话使用 `HttpOnly` Cookie 严格隔离 `student` 与 `admin` 权限。
+- **ACID 事务与并发控制**：`POST /api/orders/{id}/dispatch` 在 `READ COMMITTED` 事务中先锁 `food_order FOR UPDATE`，再按 `batch_id` 升序锁定 `kitchen_batch` 行，杜绝死锁与最后一份库存超卖。
+- **无膨胀聚合**：订单详情与批次追溯均在子查询中按 `order_line` 聚合 `serving` 与 `batch_input`，确保多锅次发餐时订单金额不被重复计算。
+- **性能与并发实证实验**：
+  - **反向索引实验**（`experiments/index_experiment.md`）：100,010 行 `EXPLAIN (ANALYZE, BUFFERS)` 测试，高选择性批次（`0.02%`）加速 **11.9×**（10.28 ms → 0.86 ms，buffer hits −70%），并分析常见批次（`40%`）下优化器自动退回 Hash Join 的代价模型。
+  - **并发实验**（`experiments/concurrency_experiment.md`）：`K90` 最后一份库存双方向并发发餐验证（仅 1 单成功、另 1 单返回 HTTP 409、零负库存）。
+
+### 功能清单（官方 Test Set 与进阶功能）
+| 角色 | 已实现功能 |
 |---|---|
-| `web/src/main.tsx`、`web/src/style.css` | 登录、菜单、订单履约、追溯视图与样式 |
-| `web/src/api.ts` | 请求封装、前后端字段与状态名称 |
-| `api/main.go`、`api/orders.go` | 登录会话、角色权限、订单接口、发餐事务与追溯 SQL |
-| `db/01_schema.sql`、`db/02_seed.sql` | 表结构、可用锅次视图与课程演示数据 |
-| `compose.yaml`、`web/vite.config.ts` | PostgreSQL 与本地 API 代理 |
-| `Design.md` | 完整课程项目设计与评分要求 |
+| **学生端** | 登录（`F-U1`）、自助注册、资料修改；浏览菜单与单品/同店多菜品购物车下单（`F-U5*`）；待发餐订单多行编辑（保留历史单价快照）；确认收货（`F-U6`）；状态筛选（`F-U2`、`F-U7`）；**View Order Details** 内提供配送中拒绝修改（`F-U3*`）与未发餐拒绝收货（`F-U4`）状态守卫演示。 |
+| **管理员端** | 登录（`F-A1`）；订单状态筛选（`F-A2`）；配送员分派与外键校验（`F-A3` 404 / `F-A4`）；多锅次发餐（`F-A5`）；订单明细与锅次/原料溯源弹窗（`F-A6*`）；**按食材批次反向追溯**（`L17` / `L18`）；门店与配送员增删改查（`RESTRICT` 保护）。 |
 
-## 当前实现范围
+## 环境要求与第三方依赖
 
-已完成课程完整设计功能：支持同门店多菜品购物车与立即下单（含实时单价/总额预览）、待配送订单多行编辑（保留原有成交单价快照、新增菜品取当前价）、学生自助注册与个人资料修改、管理员门店增删改查与配送员管理（外键 `RESTRICT` 保护）、多行按 `batch_id` 升序加锁防死锁发餐、双向批次追溯、三套可重置数据集（`demo`/`example`/`k90`）、隔离的 10 万行反向索引 `EXPLAIN (ANALYZE, BUFFERS)` 实验与第 18 讲 `K90` 并发实验，以及浅/深色切换界面。详情与测试命令请见主文档 `README.md`。
+- **本地环境**：Docker Desktop / Docker Compose v2、Go 1.22+、Node.js 22.12+（含 `npm`）。
+- **第三方依赖声明**（见 `compose.yaml`、`api/go.mod`、`web/package.json`）：
+  - 数据库：`postgres:17-alpine`（内置 `pgcrypto` 扩展）。
+  - 后端：`github.com/lib/pq`（PostgreSQL 驱动）；HTTP 路由与会话基于 Go 标准库。
+  - 前端：`react`、`react-dom`、`vite`、`typescript`、`@types/react`、`@types/react-dom`。
+
+## 本地部署与验证流程
+
+### 1. 分进程启动（推荐）
+
+1. **启动 PostgreSQL**（监听 `127.0.0.1:15432`，自动建表并导入官方 Test Set `demo` 数据）：
+   ```sh
+   docker compose up -d --wait
+   ```
+2. **启动 Go 后端服务**（终端 1；可选设置 `TRACELAB_LOG_SQL=1` 开启终端实时高亮 SQL 日志）：
+   ```sh
+   cd api
+   go run .
+   ```
+   *（PowerShell 开启 SQL 日志：`$env:TRACELAB_LOG_SQL="1"; go run .` · macOS/Linux：`TRACELAB_LOG_SQL=1 go run .`）*
+3. **启动 React/Vite 前端**（终端 2）：
+   ```sh
+   npm --prefix web ci
+   npm --prefix web run dev
+   ```
+4. 浏览器打开 **<http://127.0.0.1:5173>**。
+
+> **一键启动**：Windows PowerShell 运行 `.\scripts\dev.ps1` · macOS/Linux 运行 `make dev`。  
+> **停止并清理数据卷**：`docker compose down -v`。
+
+### 2. 默认演示账号（对应官方 Test Set）
+
+| 角色 | 账号 | 密码 | 初始数据状态 |
+|---|---|---|---|
+| **学生** | `zhen001` | `Zhen12345` | `O501`（`M11 × 1`、配送中、`D11`、`K30`/`L18`），`O502`（`M12 × 1`、待发餐） |
+| **管理员** | `jia001` | `Jia12345` | 建议无痕窗口登录以便双角色同时测试；锅次 `K31`/`K32`（`L17`）可供发餐 |
+
+### 3. 重置数据集与自动化测试 / 实验复现
+
+- **重置数据集**（`demo` 默认、`example`、`k90`）：
+  - Windows：`.\scripts\reset-db.ps1`（可选 `-Dataset example` / `-Dataset k90`）
+  - macOS/Linux：`make reset-demo` / `make reset-example` / `make reset-k90`
+- **运行全部 9 组 Go 集成与并发测试**（自动创建并销毁独立临时库，不影响演示数据；覆盖 `F-U1`–`F-A6*`、Example Set `F01–F25` + `F-E1–F-E4`、RBAC、多菜品购物车、CRUD、迁移与 `K90` 并发）：
+  ```sh
+  cd api
+  go test -v -count=1 ./...
+  ```
+- **复现 10 万行反向索引实验**（报告见 `experiments/index_experiment.md`）：
+  - Windows：`.\scripts\run-index-exp.ps1` · macOS/Linux：`make exp-index`
