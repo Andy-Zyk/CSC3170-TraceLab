@@ -81,6 +81,7 @@ React 19 + Vite (127.0.0.1:5173)  ──/api/*──▶  Go HTTP API (127.0.0.1:
 - **Reset database** (`demo` default, `example` for `S01`/`S02`, or `k90` for concurrency seed):
   - Windows: `.\scripts\reset-db.ps1` (`-Dataset example` / `-Dataset k90`)
   - macOS/Linux: `make reset-demo` / `make reset-example` / `make reset-k90`
+  - The Makefile reset targets recreate the local database volume. Save any local demo records you want to keep before switching datasets. For test-only work, use the isolated Go test suites below.
 - **Run all 9 Go integration & concurrency test suites** (creates/drops isolated temporary DBs — never modifies live `tracelab` data; covers `F-U1`–`F-A6*`, Example Set `F01–F25` + `F-E1–F-E4`, RBAC, multi-item cart/edit, CRUD, migration, and `K90` concurrency):
   ```sh
   cd api
